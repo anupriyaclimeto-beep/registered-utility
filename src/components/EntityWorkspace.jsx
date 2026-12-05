@@ -19,7 +19,6 @@ import {
   Trash2,
   SlidersHorizontal,
   MoreVertical,
-  ChevronDown,
 } from 'lucide-react';
 import ColumnMappingModal from './ColumnMappingModal';
 import {
@@ -68,7 +67,6 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
     updater((prev) => (prev.includes(value) ? prev.filter((x) => x !== value) : [...prev, value]));
   };
   const [showMoreMenu, setShowMoreMenu] = useState(false);
-  const [showDownloadMenu, setShowDownloadMenu] = useState(false);
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 100;
 
@@ -275,21 +273,11 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
     }
   };
 
-  const handleDownloadOriginal = async () => {
+  const handleDownloadSummaryExcel = async () => {
     if (!activeRun) return;
-    const res = await window.utilityApi.exportOriginalExcel(activeRun.id);
+    const res = await window.utilityApi.exportClientExcel(activeRun.id);
     if (res?.success) {
-      showMsg('Excel (All Entries) saved successfully.', 'success');
-    } else if (res?.error) {
-      showMsg(res.error, 'error');
-    }
-  };
-
-  const handleDownloadConfirmation = async () => {
-    if (!activeRun) return;
-    const res = await window.utilityApi.exportConfirmationExcel(activeRun.id);
-    if (res?.success) {
-      showMsg(`Client Confirmation Sheet saved (${res.count || ''} parties).`, 'success');
+      showMsg('Excel downloaded successfully.', 'success');
     } else if (res?.error) {
       showMsg(res.error, 'error');
     }
@@ -636,51 +624,13 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
 
           {activeRun && (
             <>
-              <div className="relative">
-                <button
-                  onClick={() => setShowDownloadMenu((v) => !v)}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download Excel</span>
-                  <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-                </button>
-
-                {showDownloadMenu && (
-                  <>
-                    <div className="fixed inset-0 z-20" onClick={() => setShowDownloadMenu(false)} />
-                    <div className="absolute right-0 mt-1.5 w-72 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-30 text-xs">
-                      <button
-                        onClick={() => {
-                          setShowDownloadMenu(false);
-                          handleDownloadOriginal();
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left hover:bg-slate-50 transition"
-                      >
-                        <div className="font-semibold text-slate-900">Full Excel (All Rows &amp; Columns)</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          Original sheet in exact order + CPCB, GST &amp; PAN status
-                        </div>
-                      </button>
-
-                      <div className="my-1 border-t border-slate-100" />
-
-                      <button
-                        onClick={() => {
-                          setShowDownloadMenu(false);
-                          handleDownloadConfirmation();
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left hover:bg-emerald-50/70 transition"
-                      >
-                        <div className="font-semibold text-emerald-800">Client Confirmation Sheet</div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          Sirf Unregistered &amp; Non-Eligible parties (8 clean columns)
-                        </div>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              <button
+                onClick={handleDownloadSummaryExcel}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Excel</span>
+              </button>
 
               <div className="relative">
                 <button

@@ -51,205 +51,260 @@ function suggestClientReportFileName(run) {
   return `${ref}_${cleanName}_Registration_Status_FY${fy}.xlsx`;
 }
 
+function formatShortEntityType(rawType) {
+  return String(rawType || '')
+    .replace(/^PIBO\s*[–-]\s*/i, '')
+    .replace(/^PWP\s*[–-]\s*/i, '')
+    .replace(/\s*\(Large and Medium\)/i, '')
+    .trim();
+}
+
 /**
- * Generate 3-sheet Client Excel Report (Section 7.3)
+ * Generate the exact 7-column grouped Excel matching user's template:
+ * FY | Entity Name | GST | Location | Entity Type | PAN (App Nos.) | GST (App Nos.)
+ * When 1 company has registrations under multiple Entity Types, A:D cells are merged vertically
+ * and each Entity Type gets its own sub-row with its PAN & GST Application Numbers.
  */
 async function writeClientReportExcel(run, targetFilePath) {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Climeto EPR Utility';
   workbook.created = new Date();
 
-  // ==================================
-  // Sheet 1: Summary
-  // ==================================
-  const wsSum = workbook.addWorksheet('Summary');
-  wsSum.columns = [
-    { header: 'Field / Transaction Type', key: 'col1', width: 32 },
-    { header: 'Total Parties / Value', key: 'col2', width: 18 },
-    { header: 'EPR Eligible', key: 'col3', width: 16 },
-    { header: 'EPR Not Eligible', key: 'col4', width: 18 },
-    { header: 'Review Required', key: 'col5', width: 18 },
-    { header: 'Not Registered', key: 'col6', width: 18 },
-    { header: 'Confirmed by Client', key: 'col7', width: 20 },
-  ];
-  styleHeaderRow(wsSum, 'FF1E293B');
+  const allRows = [...(run.rows || [])];
+  const txGroups = ['Purchase', 'Sales']
+    .map((tx) => ({
+      name: tx,
+      rows: allRows.filter((r) => r.transactionType === tx).sort((a, b) => a.srNo - b.srNo),
+    }))
+    .filter((g) => g.rows.length > 0);
 
-  wsSum.addRow({ col1: 'Client Entity Name', col2: run.entityName });
-  wsSum.addRow({ col1: 'CSS Internal Reference No.', col2: run.internalRefNo });
-  wsSum.addRow({ col1: 'Client Registration Type(s)', col2: (run.clientTypes || []).join(', ') });
-  wsSum.addRow({ col1: 'Financial Year', col2: run.financialYear });
-  wsSum.addRow({ col1: 'Checked On', col2: new Date(run.createdAt).toLocaleString('en-IN') });
-  wsSum.addRow({});
-
-  const subHdr = wsSum.addRow({
-    col1: 'Transaction Type',
-    col2: 'Total Parties',
-    col3: 'EPR Eligible',
-    col4: 'EPR Not Eligible',
-    col5: 'Review Required',
-    col6: 'Not Registered',
-    col7: 'Confirmed by Client',
-  });
-  subHdr.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  subHdr.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
-  subHdr.alignment = { vertical: 'middle', horizontal: 'center' };
-  subHdr.height = 24;
-
-  const summaryByTx = run.summaryByTx || {};
-  for (const tx of ['Purchase', 'Sales', 'Scrap Sales']) {
-    const b = summaryByTx[tx];
-    if (!b || b.total === 0) continue;
-    wsSum.addRow({
-      col1: tx,
-      col2: b.total,
-      col3: b.eligible,
-      col4: b.notEligible,
-      col5: b.reviewRequired,
-      col6: b.notRegistered,
-      col7: b.confirmed,
-    });
+  if (txGroups.length === 0) {
+    txGroups.push({ name: 'Status Summary', rows: allRows });
   }
-  const ov = run.overallSummary || {};
-  const totRow = wsSum.addRow({
-    col1: 'TOTAL',
-    col2: ov.total || 0,
-    col3: ov.eligible || 0,
-    col4: ov.notEligible || 0,
-    col5: ov.reviewRequired || 0,
-    col6: ov.notRegistered || 0,
-    col7: ov.confirmed || 0,
-  });
-  totRow.font = { bold: true };
 
-  // ==================================
-  // Sheet 2: Party-wise Report (26 columns, strictly no BD tags)
-  // ==================================
-  const wsParty = workbook.addWorksheet('Party-wise Report');
-  wsParty.views = [{ state: 'frozen', ySplit: 1 }];
-  wsParty.columns = [
-    { header: 'Sr. No.', key: 'srNo', width: 9 },
-    { header: 'Source File / Sheet', key: 'sourceInfo', width: 28 },
-    { header: 'Transaction Type', key: 'transactionType', width: 16 },
-    { header: 'Party Name (Client File)', key: 'clientPartyName', width: 32 },
-    { header: 'GSTIN (Client File)', key: 'clientGstin', width: 20 },
-    { header: 'PAN (Client File)', key: 'clientPan', width: 15 },
-    { header: 'State (Client File)', key: 'clientState', width: 18 },
-    { header: 'Contact / Email (Client File)', key: 'clientContactEmail', width: 28 },
-    { header: 'Legal / Trade Name (GST Portal)', key: 'gstLegalTrade', width: 34 },
-    { header: 'GST Status', key: 'gstStatus', width: 15 },
-    { header: 'State / Address (GST Portal)', key: 'gstStateAddr', width: 38 },
-    { header: 'Contact Number (GST Portal)', key: 'gstContact', width: 18 },
-    { header: 'Email ID (GST Portal)', key: 'gstEmail', width: 26 },
-    { header: 'GST Level: EPR Eligible Registrations', key: 'gstEligibleText', width: 30 },
-    { header: 'GST Level: EPR Not Eligible Registrations', key: 'gstNotEligibleText', width: 30 },
-    { header: 'GST Level: Review Required Registrations', key: 'gstReviewText', width: 30 },
-    { header: 'GST Level: Overall Result', key: 'gstOverallResult', width: 24 },
-    { header: 'PAN Level: EPR Eligible Registrations', key: 'panEligibleText', width: 30 },
-    { header: 'PAN Level: EPR Not Eligible Registrations', key: 'panNotEligibleText', width: 30 },
-    { header: 'PAN Level: Review Required Registrations', key: 'panReviewText', width: 30 },
-    { header: 'PAN Level: Overall Result', key: 'panOverallResult', width: 24 },
-    { header: 'Flags', key: 'flagsText', width: 28 },
-    { header: 'Data Source', key: 'dataSource', width: 22 },
-    { header: 'Last Verified On', key: 'lastVerifiedText', width: 20 },
-    { header: 'Client Confirmation Status', key: 'confirmationText', width: 26 },
-    { header: 'Remarks', key: 'remarks', width: 28 },
-  ];
-  styleHeaderRow(wsParty, 'FF0F172A');
-  wsParty.autoFilter = { from: 'A1', to: 'Z1' };
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FF334155' } },
+    left: { style: 'thin', color: { argb: 'FF334155' } },
+    bottom: { style: 'thin', color: { argb: 'FF334155' } },
+    right: { style: 'thin', color: { argb: 'FF334155' } },
+  };
 
-  const sortedRows = [...(run.rows || [])].sort((a, b) =>
-    String(a.transactionType).localeCompare(String(b.transactionType)) || (a.srNo - b.srNo)
-  );
+  const creamFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF9CC' } }; // Soft cream-yellow (Cols A-D)
+  const whiteFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  const unregFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+  const allRegs = run.registrationDetails || [];
 
-  sortedRows.forEach((r, idx) => {
-    const row = wsParty.addRow({
-      srNo: idx + 1,
-      sourceInfo: `${r.sourceFile} / ${r.sourceSheet}`,
-      transactionType: r.transactionType,
-      clientPartyName: r.clientPartyName,
-      clientGstin: r.clientGstin,
-      clientPan: r.clientPan,
-      clientState: r.clientState,
-      clientContactEmail: [r.clientContact, r.clientEmail].filter((x) => x && x !== '–').join('\n') || '–',
-      gstLegalTrade:
-        r.gstLegalName && r.gstLegalName !== '–'
-          ? r.gstTradeName && r.gstTradeName !== '–' && r.gstTradeName !== r.gstLegalName
-            ? `${r.gstLegalName}\n(${r.gstTradeName})`
-            : r.gstLegalName
-          : '–',
-      gstStatus: r.gstStatus || '–',
-      gstStateAddr: [r.gstState, r.gstAddress].filter((x) => x && x !== '–').join('\n') || '–',
-      gstContact: r.gstContact || '–',
-      gstEmail: r.gstEmail || '–',
-      gstEligibleText: r.gstEligibleText || '–',
-      gstNotEligibleText: r.gstNotEligibleText || '–',
-      gstReviewText: r.gstReviewText || '–',
-      gstOverallResult:
-        r.gstCheckStatus && (r.gstCheckStatus === 'GST Available' || r.gstCheckStatus === 'GST Not Available')
-          ? `${r.gstCheckStatus}\n(${r.gstOverallResult || '–'})`
-          : r.gstOverallResult || '–',
-      panEligibleText: r.panEligibleText || '–',
-      panNotEligibleText: r.panNotEligibleText || '–',
-      panReviewText: r.panReviewText || '–',
-      panOverallResult: r.panCheckStatus || r.panOverallResult || '–',
-      flagsText: (r.flags || []).length ? r.flags.join('\n') : '–',
-      dataSource: r.dataSource || '–',
-      lastVerifiedText: r.lastVerifiedAt ? new Date(r.lastVerifiedAt).toLocaleDateString('en-IN') : '–',
-      confirmationText: r.clientConfirmed
-        ? `Confirmed by Client\n(${r.confirmedBy || ''} ${r.confirmedAt ? new Date(r.confirmedAt).toLocaleDateString('en-IN') : ''})`
-        : 'Pending',
-      remarks: r.remarks || '',
+  for (const grp of txGroups) {
+    const ws = workbook.addWorksheet(grp.name.slice(0, 31));
+    ws.views = [{ state: 'frozen', ySplit: 2 }];
+
+    ws.columns = [
+      { key: 'fy', width: 12 },
+      { key: 'entityName', width: 30 },
+      { key: 'gst', width: 20 },
+      { key: 'location', width: 16 },
+      { key: 'entityType', width: 20 },
+      { key: 'gstApp', width: 22 },
+      { key: 'gstRegGstin', width: 20 },
+      { key: 'panApp', width: 22 },
+      { key: 'panRegGstin', width: 20 },
+    ];
+
+    ws.getRow(1).values = [
+      'FY',
+      'Entity Name',
+      'GST',
+      'Location',
+      'Entity Type',
+      'As per GST',
+      null,
+      'As per PAN',
+      null,
+    ];
+    ws.getRow(2).values = [
+      null,
+      null,
+      null,
+      null,
+      null,
+      'Application No.',
+      'Registered GSTIN',
+      'Application No.',
+      'Registered GSTIN',
+    ];
+
+    ws.mergeCells('A1:A2');
+    ws.mergeCells('B1:B2');
+    ws.mergeCells('C1:C2');
+    ws.mergeCells('D1:D2');
+    ws.mergeCells('E1:E2');
+    ws.mergeCells('F1:G1');
+    ws.mergeCells('H1:I1');
+
+    [1, 2].forEach((rowIdx) => {
+      const hdrRow = ws.getRow(rowIdx);
+      hdrRow.height = 22;
+      for (let c = 1; c <= 9; c++) {
+        const cell = hdrRow.getCell(c);
+        cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+        cell.fill = whiteFill;
+        cell.border = thinBorder;
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      }
     });
 
-    let maxLines = 1;
-    row.eachCell((cell) => {
-      cell.alignment = { vertical: 'top', wrapText: true };
-      const lines = String(cell.value || '').split('\n').length;
-      if (lines > maxLines) maxLines = lines;
+    const fyLabel = run.financialYear || '2026-27';
+
+    grp.rows.forEach((r) => {
+      const entityDisplay = r.clientPartyName || r.gstLegalName || '–';
+      const locationDisplay =
+        r.gstState && r.gstState !== '–' ? r.gstState : r.clientState || '–';
+      const gstDisplay = r.clientGstin || '–';
+      const targetKey = r.validGstin || r.validPan || r.clientGstin;
+
+      const matchedRegs = allRegs.filter((reg) => {
+        if (reg.transactionType !== r.transactionType) return false;
+        if (reg.checkLevel === 'GST Level') {
+          return reg.gstinChecked === targetKey || (r.validGstin && reg.regGstin === r.validGstin);
+        }
+        if (reg.checkLevel === 'PAN Level') {
+          return (
+            reg.gstinChecked === targetKey ||
+            (r.validPan && reg.panChecked === r.validPan) ||
+            (r.validPan && String(reg.regGstin || '').includes(r.validPan))
+          );
+        }
+        return false;
+      });
+
+      const regRowMap = new Map();
+      for (const reg of matchedRegs) {
+        const typeKey = reg.regType || 'Registered';
+        const appVal =
+          reg.regNumber && reg.regNumber !== '–'
+            ? String(reg.regNumber).trim()
+            : reg.regGstin && reg.regGstin !== '–'
+            ? String(reg.regGstin).trim()
+            : 'Registered';
+        const rowKey = `${typeKey}::${appVal}`;
+        if (!regRowMap.has(rowKey)) {
+          regRowMap.set(rowKey, {
+            rawType: typeKey,
+            shortType: formatShortEntityType(typeKey),
+            hasPan: false,
+            hasGst: false,
+            appVal,
+            gstRegGstins: new Set(),
+            panRegGstins: new Set(),
+          });
+        }
+        const entry = regRowMap.get(rowKey);
+        const regGstinClean = reg.regGstin && reg.regGstin !== '–' ? String(reg.regGstin).trim() : '';
+        if (reg.checkLevel === 'PAN Level') {
+          entry.hasPan = true;
+          if (regGstinClean) entry.panRegGstins.add(regGstinClean);
+        }
+        if (reg.checkLevel === 'GST Level') {
+          entry.hasGst = true;
+          if (regGstinClean) entry.gstRegGstins.add(regGstinClean);
+        }
+      }
+
+      let subRows = Array.from(regRowMap.values()).sort((a, b) =>
+        a.shortType.localeCompare(b.shortType)
+      );
+
+      if (subRows.length === 0) {
+        let fallbackStatus = 'Unregistered';
+        if (r.gstOverallResult === 'Not Applicable – Foreign Party') fallbackStatus = 'Foreign Party';
+        else if (r.gstOverallResult === 'Insufficient Data') fallbackStatus = 'Insufficient Data';
+
+        subRows = [
+          {
+            shortType: fallbackStatus,
+            hasPan: false,
+            hasGst: false,
+            appVal: fallbackStatus,
+            gstRegGstins: new Set(),
+            panRegGstins: new Set(),
+            isUnregistered: true,
+          },
+        ];
+      }
+
+      const startRowNum = ws.rowCount + 1;
+
+      subRows.forEach((sub, idx) => {
+        const gstAppText = sub.isUnregistered ? sub.appVal : sub.hasGst ? sub.appVal : 'Unregistered';
+        const gstGstinList = Array.from(sub.gstRegGstins || []);
+        const gstRegGstinText = sub.isUnregistered
+          ? sub.appVal
+          : sub.hasGst
+          ? gstGstinList.join('\n') || '–'
+          : 'Unregistered';
+
+        const panAppText = sub.isUnregistered ? sub.appVal : sub.hasPan ? sub.appVal : 'Unregistered';
+        const panGstinList = Array.from(sub.panRegGstins || []);
+        const panRegGstinText = sub.isUnregistered
+          ? sub.appVal
+          : sub.hasPan
+          ? panGstinList.join('\n') || '–'
+          : 'Unregistered';
+
+        const row = ws.addRow({
+          fy: idx === 0 ? fyLabel : null,
+          entityName: idx === 0 ? entityDisplay : null,
+          gst: idx === 0 ? gstDisplay : null,
+          location: idx === 0 ? locationDisplay : null,
+          entityType: sub.shortType,
+          gstApp: gstAppText,
+          gstRegGstin: gstRegGstinText,
+          panApp: panAppText,
+          panRegGstin: panRegGstinText,
+        });
+
+        const lineCount = Math.max(gstGstinList.length || 1, panGstinList.length || 1);
+        row.height = Math.max(21, lineCount * 15 + 6);
+
+        for (let c = 1; c <= 9; c++) {
+          const cell = row.getCell(c);
+          cell.border = thinBorder;
+          cell.font = { color: { argb: 'FF0F172A' }, size: 10 };
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: c === 2 || c === 4 || c === 5 ? 'left' : 'center',
+            wrapText: true,
+          };
+          if (c <= 4) {
+            cell.fill = creamFill;
+          } else if (c === 5) {
+            if (sub.isUnregistered) {
+              cell.fill = unregFill;
+              cell.font = { color: { argb: 'FF64748B' }, size: 10 };
+            } else {
+              cell.fill = whiteFill;
+              cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+            }
+          } else {
+            const valStr = String(cell.value || '');
+            if (valStr === 'Unregistered' || valStr === 'Foreign Party' || valStr === 'Insufficient Data' || valStr === '–') {
+              cell.fill = unregFill;
+              cell.font = { color: { argb: 'FF64748B' }, size: 10 };
+            } else {
+              cell.fill = whiteFill;
+            }
+          }
+        }
+      });
+
+      const endRowNum = ws.rowCount;
+      if (endRowNum > startRowNum) {
+        ws.mergeCells(`A${startRowNum}:A${endRowNum}`);
+        ws.mergeCells(`B${startRowNum}:B${endRowNum}`);
+        ws.mergeCells(`C${startRowNum}:C${endRowNum}`);
+        ws.mergeCells(`D${startRowNum}:D${endRowNum}`);
+      }
     });
-    row.height = Math.max(20, maxLines * 15 + 6);
-
-    const gstStyle = getResultStyle(r.gstOverallResult);
-    const gstCell = row.getCell('gstOverallResult');
-    gstCell.font = gstStyle.font;
-    gstCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: gstStyle.fill } };
-
-    const panStyle = getResultStyle(r.panOverallResult);
-    const panCell = row.getCell('panOverallResult');
-    panCell.font = panStyle.font;
-    panCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: panStyle.fill } };
-  });
-
-  // ==================================
-  // Sheet 3: Registration Details
-  // ==================================
-  const wsReg = workbook.addWorksheet('Registration Details');
-  wsReg.views = [{ state: 'frozen', ySplit: 1 }];
-  wsReg.columns = [
-    { header: 'Party Name', key: 'partyName', width: 32 },
-    { header: 'GSTIN / PAN Checked', key: 'gstinChecked', width: 22 },
-    { header: 'Transaction Type', key: 'transactionType', width: 16 },
-    { header: 'Check Level', key: 'checkLevel', width: 14 },
-    { header: 'GSTIN of Registration', key: 'regGstin', width: 22 },
-    { header: 'Registration Type', key: 'regType', width: 34 },
-    { header: 'Registration / Application No.', key: 'regNumber', width: 26 },
-    { header: 'State', key: 'state', width: 18 },
-    { header: 'Registration Status', key: 'regStatus', width: 24 },
-    { header: 'EPR Eligibility Result', key: 'eprResult', width: 20 },
-    { header: 'Revoked / Inactive Detected On', key: 'revokedDate', width: 24 },
-  ];
-  styleHeaderRow(wsReg, 'FF1E293B');
-  wsReg.autoFilter = { from: 'A1', to: 'K1' };
-
-  for (const reg of run.registrationDetails || []) {
-    const row = wsReg.addRow({
-      ...reg,
-      revokedDate: reg.revokedDetectedAt ? new Date(reg.revokedDetectedAt).toLocaleDateString('en-IN') : '–',
-    });
-    const st = getResultStyle(reg.eprResult);
-    const cell = row.getCell('eprResult');
-    cell.font = st.font;
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: st.fill } };
   }
 
   await workbook.xlsx.writeFile(targetFilePath);
