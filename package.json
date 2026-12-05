@@ -15,29 +15,29 @@
     "electron:dev": "concurrently \"cross-env BROWSER=none npm run dev\" \"wait-on http://localhost:5173 && electron .\""
   },
   "dependencies": {
+    "@rollup/wasm-node": "^4.42.0",
+    "@vitejs/plugin-react": "^5.0.4",
+    "autoprefixer": "^10.4.20",
     "axios": "^1.7.9",
     "clsx": "^2.1.1",
     "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "lucide-react": "^0.475.0",
     "pg": "^8.23.1",
+    "postcss": "^8.5.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwind-merge": "^2.6.0",
+    "tailwindcss": "^3.4.17",
+    "vite": "^7.3.8",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
-    "@rollup/wasm-node": "^4.42.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
-    "@vitejs/plugin-react": "^5.0.4",
-    "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.2",
     "cross-env": "^7.0.3",
     "electron": "^33.2.1",
-    "postcss": "^8.5.1",
-    "tailwindcss": "^3.4.17",
-    "vite": "^7.3.8",
     "wait-on": "^8.0.1"
   }
 }
