@@ -7,7 +7,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node -e \"const fs = require('fs'); let h = fs.readFileSync('dist/index.html', 'utf8').replace(/crossorigin/g, ''); fs.writeFileSync('dist/index.html', h);\"",
-    "start": "electron .",
+    "start": "node server.cjs",
+    "web": "node server.cjs",
+    "web:dev": "concurrently \"node server.cjs\" \"npm run dev\"",
+    "desktop": "electron .",
     "app": "electron .",
     "electron:dev": "concurrently \"cross-env BROWSER=none npm run dev\" \"wait-on http://localhost:5173 && electron .\""
   },
@@ -15,7 +18,9 @@
     "axios": "^1.7.9",
     "clsx": "^2.1.1",
     "exceljs": "^4.4.0",
+    "express": "^5.3.0",
     "lucide-react": "^0.475.0",
+    "pg": "^8.23.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwind-merge": "^2.6.0",

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Database,
   FileSpreadsheet,
@@ -16,6 +16,7 @@ export default function MasterDbView({ baseMeta, currentUser, onBaseUpdated }) {
   const [checkedData, setCheckedData] = useState({ total: 0, items: [] });
   const [importing, setImporting] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
+  const baseFileInputRef = useRef(null);
 
   const loadData = async () => {
     if (subTab === 'base') {
@@ -31,11 +32,11 @@ export default function MasterDbView({ baseMeta, currentUser, onBaseUpdated }) {
     loadData();
   }, [subTab, query]);
 
-  const handleImportBase = async () => {
+  const runImportWithPayload = async (filePayload = null) => {
     setImporting(true);
     setStatusMsg(null);
     try {
-      const res = await window.utilityApi.importBaseExcel();
+      const res = await window.utilityApi.importBaseExcel(filePayload);
       if (res?.success) {
         onBaseUpdated(res.meta);
         const diff = res.meta?.lastImportDiff;
@@ -52,6 +53,27 @@ export default function MasterDbView({ baseMeta, currentUser, onBaseUpdated }) {
     } finally {
       setImporting(false);
     }
+  };
+
+  const handleImportBase = async () => {
+    if (window.utilityApi?.isWebMode) {
+      baseFileInputRef.current?.click();
+      return;
+    }
+    await runImportWithPayload(null);
+  };
+
+  const handleBaseFilePicked = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const base64Data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => resolve(String(ev.target.result).split(',')[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    await runImportWithPayload({ fileName: file.name, base64Data });
   };
 
   return (
@@ -84,6 +106,13 @@ export default function MasterDbView({ baseMeta, currentUser, onBaseUpdated }) {
           </div>
 
           <div className="flex items-center gap-2">
+            <input
+              ref={baseFileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.xlsm,.csv"
+              onChange={handleBaseFilePicked}
+              className="hidden"
+            />
             <button
               onClick={handleImportBase}
               disabled={importing}

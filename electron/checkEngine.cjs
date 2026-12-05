@@ -1,4 +1,4 @@
-const db = require('./db.cjs');
+const store = require('./store.cjs');
 const {
   evaluateRegistrationsGroup,
   normalizeTransactionType,
@@ -114,8 +114,8 @@ function buildTransactionSummary(rows) {
   return { byTx, overall };
 }
 
-function syncBdLeadsFromRun(entity, runId, rows, now) {
-  const leads = db.getBdLeads();
+async function syncBdLeadsFromRun(userId, entity, runId, rows, now) {
+  const leads = await store.getBdLeads(userId);
   const clientTypeLabel = (entity.registrationTypes || []).join(', ');
 
   for (const r of rows) {
@@ -214,16 +214,30 @@ function syncBdLeadsFromRun(entity, runId, rows, now) {
     }
   }
 
-  db.saveBdLeads(leads);
+  await store.saveBdLeads(userId, leads);
 }
 
 /**
  * Core evaluation pipeline for prepared party items.
  */
 async function evaluatePreparedItems(entity, items, { forceRefresh = false, onProgress = null } = {}) {
-  const config = db.getConfig();
-  const matrix = db.getEligibilityMatrix();
-  const partyMaster = db.getPartyMaster();
+  const config = await store.getConfig();
+  const matrix = await store.getEligibilityMatrix();
+  const neededKeys = [];
+  const neededGstins = [];
+  const neededPans = [];
+  for (const item of items) {
+    if (item.skipCheck) continue;
+    const mk = item.validGstin || (item.validPan ? `PAN:${item.validPan}` : '');
+    if (mk) neededKeys.push(mk);
+    if (item.validGstin) neededGstins.push(item.validGstin);
+    if (item.validPan) neededPans.push(item.validPan);
+  }
+  const [partyMaster, baseLookup] = await Promise.all([
+    store.getPartyMasterMap(neededKeys),
+    store.bulkLookupBase(neededGstins, neededPans),
+  ]);
+  const updatedMasterEntries = {};
   const now = new Date().toISOString();
   const thresholdMs = (Number(config.thresholdDays) || 30) * 86400000;
   const clientTypes = entity.registrationTypes || [];
@@ -411,8 +425,8 @@ function hasLiveGstData(entry) {
     );
 
     // Lookup Base Excel CPCB registrations at both GST & PAN level
-    const baseGstRegs = item.validGstin ? db.lookupBaseByGstin(item.validGstin) : [];
-    const basePanRegs = item.validPan ? db.lookupBaseByPan(item.validPan) : [];
+    const baseGstRegs = item.validGstin ? (baseLookup.byGstin.get(item.validGstin) || []) : [];
+    const basePanRegs = item.validPan ? (baseLookup.byPan.get(item.validPan) || []) : [];
 
     // Merge history on GST master entry
     const mergedGstRegs = mergeRegistrationHistory(
@@ -532,6 +546,7 @@ function hasLiveGstData(entry) {
       confirmedAt: existingMaster?.confirmedAt || null,
     };
     partyMaster[masterKey] = updatedMasterEntry;
+    updatedMasterEntries[masterKey] = updatedMasterEntry;
 
     // Collect Registration Details rows (GST & PAN level)
     for (const reg of gstEval.evaluatedDetails) {
@@ -622,15 +637,18 @@ function hasLiveGstData(entry) {
     });
   }
 
-  db.savePartyMaster(partyMaster);
+  await store.savePartyMasterEntries(updatedMasterEntries);
   return { evaluatedRows, registrationDetails };
 }
 
 /**
  * Prepare deduplicated party rows from selected sheets & mappings, then run check.
  */
-async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRefresh = false, mergeDuplicates = true }, onProgress) {
-  const entities = db.getClientEntities();
+async function runCheckForEntity(
+  { userId = 'local-default', userName = 'Ops User', entityId, financialYear, sheets = [], forceRefresh = false, mergeDuplicates = true },
+  onProgress
+) {
+  const entities = await store.getClientEntities(userId);
   const entity = entities.find((e) => e.id === entityId);
   if (!entity) throw new Error('Client entity not found');
 
@@ -682,9 +700,9 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
         continue;
       }
 
-      const validGstin = db.isValidGstin(rawGstin) ? rawGstin : '';
-      if (!rawPan && validGstin) rawPan = db.derivePanFromGstin(validGstin);
-      const validPan = db.isValidPan(rawPan) ? rawPan : '';
+      const validGstin = store.isValidGstin(rawGstin) ? rawGstin : '';
+      if (!rawPan && validGstin) rawPan = store.derivePanFromGstin(validGstin);
+      const validPan = store.isValidPan(rawPan) ? rawPan : '';
 
       const validationFlags = [];
       let validationNote = '';
@@ -768,8 +786,8 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
   }));
 
   // Preserve previously checked transaction tabs (e.g. Purchase stays when Sales is uploaded separately)
-  const prevRuns = db.getCheckRuns(entity.id);
-  const prevDetail = prevRuns.length > 0 ? db.getCheckRunDetail(prevRuns[0].id) : null;
+  const prevRuns = await store.getCheckRuns(userId, entity.id);
+  const prevDetail = prevRuns.length > 0 ? await store.getCheckRunDetail(userId, prevRuns[0].id) : null;
   const keptRows = prevDetail
     ? (prevDetail.rows || []).filter((r) => !uploadedTxTypes.has(r.transactionType))
     : [];
@@ -801,17 +819,18 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
   const combinedDupMerged = combinedRows.reduce((sum, r) => sum + Math.max(0, (r.occurrences || 1) - 1), 0);
 
   const { byTx, overall } = buildTransactionSummary(combinedRows);
-  const cfg = db.getConfig();
+  const cfg = await store.getConfig();
 
   const runSummary = {
     id: runId,
+    userId,
     entityId: entity.id,
     internalRefNo: entity.internalRefNo,
     entityName: entity.name,
     clientTypes: entity.registrationTypes,
     financialYear: financialYear || entity.financialYear,
     createdAt: now,
-    createdBy: cfg.currentUser?.name || 'Ops User',
+    createdBy: userName || cfg.currentUser?.name || 'Ops User',
     rawRowsTotal: combinedRawRowsTotal,
     emptySkippedCount: combinedEmptySkipped,
     duplicateMergedCount: combinedDupMerged,
@@ -829,9 +848,10 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
     originalSheets: combinedOriginalSheets,
   };
 
-  db.saveCheckRun(runSummary, fullPayload);
-  syncBdLeadsFromRun(entity, runId, evaluatedRows, now);
-  db.appendAuditLog(
+  await store.saveCheckRun(userId, runSummary, fullPayload);
+  await syncBdLeadsFromRun(userId, entity, runId, evaluatedRows, now);
+  await store.appendAuditLog(
+    userId,
     forceRefresh ? 'CHECK_RUN_FORCE_REFRESH' : 'CHECK_RUN_COMPLETED',
     entity.internalRefNo,
     {
@@ -840,7 +860,8 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
       totalParties: combinedRows.length,
       eligible: overall.eligible,
       notRegistered: overall.notRegistered,
-    }
+    },
+    userName
   );
 
   if (onProgress) onProgress({ status: 'Completed!', percent: 100 });
@@ -851,13 +872,13 @@ async function runCheckForEntity({ entityId, financialYear, sheets = [], forceRe
  * Remove a single transaction type (e.g. Purchase or Sales) from the current run,
  * or delete the run entirely if no other transaction types remain.
  */
-function clearTransactionFromRun(runId, transactionType) {
-  const run = db.getCheckRunDetail(runId);
+async function clearTransactionFromRun(runId, transactionType, { userId = 'local-default', userName = 'Ops User' } = {}) {
+  const run = await store.getCheckRunDetail(userId, runId);
   if (!run) return null;
   const targetTx = normalizeTransactionType(transactionType);
   const remainingRows = (run.rows || []).filter((r) => r.transactionType !== targetTx);
   if (remainingRows.length === 0) {
-    db.deleteCheckRun(runId);
+    await store.deleteCheckRun(userId, runId);
     return null;
   }
   const txCounter = {};
@@ -886,18 +907,19 @@ function clearTransactionFromRun(runId, transactionType) {
   delete summary.rows;
   delete summary.registrationDetails;
   delete summary.originalSheets;
-  db.saveCheckRun(summary, updated);
-  db.appendAuditLog('TRANSACTION_CLEARED', run.internalRefNo, { runId, transactionType: targetTx });
+  await store.saveCheckRun(userId, summary, updated);
+  await store.appendAuditLog(userId, 'TRANSACTION_CLEARED', run.internalRefNo, { runId, transactionType: targetTx }, userName);
   return updated;
 }
 
 /**
  * Retry only rows with API errors or force refresh selected rows inside an existing run.
  */
-async function recheckRunRows(runId, { rowIds = null, onlyFailed = false, forceRefresh = true } = {}) {
-  const run = db.getCheckRunDetail(runId);
+async function recheckRunRows(runId, { userId = 'local-default', userName = 'Ops User', rowIds = null, onlyFailed = false, forceRefresh = true } = {}) {
+  const run = await store.getCheckRunDetail(userId, runId);
   if (!run) throw new Error('Check run not found');
-  const entity = db.getClientEntities().find((e) => e.id === run.entityId);
+  const entities = await store.getClientEntities(userId);
+  const entity = entities.find((e) => e.id === run.entityId);
   if (!entity) throw new Error('Client entity not found');
 
   const targetIds = rowIds ? new Set(rowIds) : null;
@@ -960,25 +982,30 @@ async function recheckRunRows(runId, { rowIds = null, onlyFailed = false, forceR
   delete summary.rows;
   delete summary.registrationDetails;
 
-  db.saveCheckRun(summary, run);
-  syncBdLeadsFromRun(entity, runId, Array.from(updatedMap.values()), new Date().toISOString());
-  db.appendAuditLog(onlyFailed ? 'RETRY_FAILED_ROWS' : 'FORCE_REFRESH_ROWS', runId, { count: rowsToRecheck.length });
+  await store.saveCheckRun(userId, summary, run);
+  await syncBdLeadsFromRun(userId, entity, runId, Array.from(updatedMap.values()), new Date().toISOString());
+  await store.appendAuditLog(userId, onlyFailed ? 'RETRY_FAILED_ROWS' : 'FORCE_REFRESH_ROWS', runId, { count: rowsToRecheck.length }, userName);
   return run;
 }
 
 /**
  * Mark Confirmed by Client (individual rows or full transaction list) & update remarks.
  */
-function updateRunRowConfirmation(runId, { rowIds = null, transactionType = null, confirmed = true, remarks = undefined }) {
-  const run = db.getCheckRunDetail(runId);
+async function updateRunRowConfirmation(runId, { userId = 'local-default', userName = 'Ops User', rowIds = null, transactionType = null, confirmed = true, remarks = undefined }) {
+  const run = await store.getCheckRunDetail(userId, runId);
   if (!run) throw new Error('Check run not found');
 
-  const cfg = db.getConfig();
-  const user = cfg.currentUser?.name || 'Ops User';
+  const cfg = await store.getConfig();
+  const user = userName || cfg.currentUser?.name || 'Ops User';
   const now = new Date().toISOString();
-  const partyMaster = db.getPartyMaster();
+  const updatedMasterEntries = {};
   const idSet = rowIds ? new Set(rowIds) : null;
   let updatedCount = 0;
+
+  const targetKeys = run.rows
+    .map((r) => r.validGstin || (r.validPan ? `PAN:${r.validPan}` : ''))
+    .filter(Boolean);
+  const partyMaster = await store.getPartyMasterMap(targetKeys);
 
   run.rows = run.rows.map((r) => {
     const matchId = idSet ? idSet.has(r.id) : false;
@@ -1001,11 +1028,12 @@ function updateRunRowConfirmation(runId, { rowIds = null, transactionType = null
       partyMaster[masterKey].clientConfirmed = confirmed;
       partyMaster[masterKey].confirmedBy = confirmed ? user : null;
       partyMaster[masterKey].confirmedAt = confirmed ? now : null;
+      updatedMasterEntries[masterKey] = partyMaster[masterKey];
     }
     return next;
   });
 
-  db.savePartyMaster(partyMaster);
+  await store.savePartyMasterEntries(updatedMasterEntries);
   const { byTx, overall } = buildTransactionSummary(run.rows);
   run.summaryByTx = byTx;
   run.overallSummary = overall;
@@ -1013,13 +1041,15 @@ function updateRunRowConfirmation(runId, { rowIds = null, transactionType = null
   const summary = { ...run };
   delete summary.rows;
   delete summary.registrationDetails;
-  db.saveCheckRun(summary, run);
+  await store.saveCheckRun(userId, summary, run);
 
-  db.appendAuditLog('CLIENT_CONFIRMATION_UPDATED', runId, {
-    confirmed,
-    transactionType,
-    updatedCount,
-  });
+  await store.appendAuditLog(
+    userId,
+    'CLIENT_CONFIRMATION_UPDATED',
+    runId,
+    { confirmed, transactionType, updatedCount },
+    user
+  );
   return run;
 }
 
@@ -1028,9 +1058,8 @@ function updateRunRowConfirmation(runId, { rowIds = null, transactionType = null
  * Checks all rows in uploaded sheets against CPCB Base Excel (GST + PAN) + GSTZen API
  * and returns every row in exact original order with Registered / Unregistered + details.
  */
-async function quickCheckSheets({ sheets = [] }, onProgress) {
-  const config = db.getConfig();
-  const partyMaster = db.getPartyMaster();
+async function quickCheckSheets({ userId = 'local-default', userName = 'Ops User', sheets = [] }, onProgress) {
+  const config = await store.getConfig();
   const now = new Date().toISOString();
   const thresholdMs = (Number(config.thresholdDays) || 30) * 86400000;
   const hasGstZen = config.gstProvider === 'gstzen' && Boolean(config.gstzenToken);
@@ -1039,18 +1068,35 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
 
   if (onProgress) onProgress({ status: 'Reading uploaded rows...', percent: 10 });
 
-  const uniqueGstinSet = new Set();
+  const allGstins = [];
+  const allPans = [];
+  const allMasterKeys = [];
   for (const sheet of sheets) {
     const map = sheet.mapping || {};
     for (const row of sheet.rows || []) {
       const rawGstin = map.gstin ? String(row[map.gstin] || '').trim().toUpperCase().replace(/\s+/g, '') : '';
-      if (db.isValidGstin(rawGstin)) {
-        const cached = partyMaster[rawGstin];
-        const ageMs = cached?.lastVerifiedAt ? Date.now() - new Date(cached.lastVerifiedAt).getTime() : Infinity;
-        if (!cached || ageMs > thresholdMs || (apiConfigured && !hasLiveGstData(cached))) {
-          uniqueGstinSet.add(rawGstin);
-        }
-      }
+      let rawPan = map.pan ? String(row[map.pan] || '').trim().toUpperCase().replace(/\s+/g, '') : '';
+      const validGstin = store.isValidGstin(rawGstin) ? rawGstin : '';
+      if (!rawPan && validGstin) rawPan = store.derivePanFromGstin(validGstin);
+      const validPan = store.isValidPan(rawPan) ? rawPan : '';
+      if (validGstin) allGstins.push(validGstin);
+      if (validPan) allPans.push(validPan);
+      const mk = validGstin || (validPan ? `PAN:${validPan}` : '');
+      if (mk) allMasterKeys.push(mk);
+    }
+  }
+  const [partyMaster, baseLookup] = await Promise.all([
+    store.getPartyMasterMap(allMasterKeys),
+    store.bulkLookupBase(allGstins, allPans),
+  ]);
+  const updatedMasterEntries = {};
+
+  const uniqueGstinSet = new Set();
+  for (const rawGstin of allGstins) {
+    const cached = partyMaster[rawGstin];
+    const ageMs = cached?.lastVerifiedAt ? Date.now() - new Date(cached.lastVerifiedAt).getTime() : Infinity;
+    if (!cached || ageMs > thresholdMs || (apiConfigured && !hasLiveGstData(cached))) {
+      uniqueGstinSet.add(rawGstin);
     }
   }
 
@@ -1098,9 +1144,9 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
       const partyName = map.partyName ? String(row[map.partyName] || '').trim() : '';
       const rawGstin = map.gstin ? String(row[map.gstin] || '').trim().toUpperCase().replace(/\s+/g, '') : '';
       let rawPan = map.pan ? String(row[map.pan] || '').trim().toUpperCase().replace(/\s+/g, '') : '';
-      const validGstin = db.isValidGstin(rawGstin) ? rawGstin : '';
-      if (!rawPan && validGstin) rawPan = db.derivePanFromGstin(validGstin);
-      const validPan = db.isValidPan(rawPan) ? rawPan : '';
+      const validGstin = store.isValidGstin(rawGstin) ? rawGstin : '';
+      if (!rawPan && validGstin) rawPan = store.derivePanFromGstin(validGstin);
+      const validPan = store.isValidPan(rawPan) ? rawPan : '';
 
       if (!validGstin && !validPan) {
         insufficientCount++;
@@ -1123,8 +1169,8 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
 
       const masterKey = validGstin || `PAN:${validPan}`;
       const existingMaster = partyMaster[masterKey];
-      const baseGstRegs = validGstin ? db.lookupBaseByGstin(validGstin) : [];
-      const basePanRegs = validPan ? db.lookupBaseByPan(validPan) : [];
+      const baseGstRegs = validGstin ? (baseLookup.byGstin.get(validGstin) || []) : [];
+      const basePanRegs = validPan ? (baseLookup.byPan.get(validPan) || []) : [];
 
       let gstDetails = existingMaster?.gstDetails || null;
       if (validGstin && gstApiResults.has(validGstin)) {
@@ -1145,7 +1191,7 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
 
       // Update Master DB cache for reuse
       if (!existingMaster || (validGstin && gstApiResults.has(validGstin))) {
-        partyMaster[masterKey] = {
+        const nextEntry = {
           key: masterKey,
           gstin: validGstin,
           pan: validPan,
@@ -1157,6 +1203,8 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
           confirmedBy: existingMaster?.confirmedBy || null,
           confirmedAt: existingMaster?.confirmedAt || null,
         };
+        partyMaster[masterKey] = nextEntry;
+        updatedMasterEntries[masterKey] = nextEntry;
       }
 
       let status = 'Unregistered';
@@ -1202,13 +1250,14 @@ async function quickCheckSheets({ sheets = [] }, onProgress) {
     });
   }
 
-  db.savePartyMaster(partyMaster);
-  db.appendAuditLog('QUICK_CHECK_COMPLETED', `${sheets.length} sheet(s)`, {
-    totalRows,
-    registeredCount,
-    panOnlyCount,
-    unregisteredCount,
-  });
+  await store.savePartyMasterEntries(updatedMasterEntries);
+  await store.appendAuditLog(
+    userId,
+    'QUICK_CHECK_COMPLETED',
+    `${sheets.length} sheet(s)`,
+    { totalRows, registeredCount, panOnlyCount, unregisteredCount },
+    userName
+  );
 
   if (onProgress) onProgress({ status: 'Done!', percent: 100 });
   return {

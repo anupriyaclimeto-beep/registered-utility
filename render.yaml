@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: climeto-epr-utility
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: GSTZEN_API_URL
+        value: https://my.gstzen.in/~gstzen/a/post-gstin-data/gstin-details/
+      - key: GSTZEN_TOKEN
+        sync: false

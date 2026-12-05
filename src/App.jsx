@@ -5,15 +5,19 @@ import {
   Database,
   UserCheck,
   ShieldCheck,
+  LogOut,
 } from 'lucide-react';
 import EntityMasterView from './components/EntityMasterView';
 import EntityWorkspace from './components/EntityWorkspace';
 import BdLeadsView from './components/BdLeadsView';
 import MasterDbView from './components/MasterDbView';
+import AuthScreen from './components/AuthScreen';
 
 export default function App() {
   const [nav, setNav] = useState('entities'); // 'entities' | 'bd' | 'master'
   const [selectedEntity, setSelectedEntity] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authUser, setAuthUser] = useState(null);
 
   const [bootstrap, setBootstrap] = useState({
     config: {
@@ -29,10 +33,12 @@ export default function App() {
   const [entities, setEntities] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const isElectron = typeof window !== 'undefined' && Boolean(window.utilityApi);
+  const hasApi = typeof window !== 'undefined' && Boolean(window.utilityApi);
+
+  const isWebMode = Boolean(window.utilityApi?.isWebMode);
 
   const loadAll = async () => {
-    if (!isElectron) {
+    if (!hasApi) {
       setLoading(false);
       return;
     }
@@ -49,28 +55,87 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadAll();
-    if (!isElectron) return;
-    const unsubBase = window.utilityApi.onBaseLoaded((meta) => {
-      setBootstrap((prev) => ({ ...prev, baseMeta: meta }));
-    });
-    return () => unsubBase();
+    async function init() {
+      if (!hasApi) {
+        setAuthChecked(true);
+        setLoading(false);
+        return;
+      }
+      if (isWebMode) {
+        try {
+          const user = await window.utilityApi.getCurrentUser();
+          setAuthUser(user);
+          setAuthChecked(true);
+          if (!user) {
+            setLoading(false);
+            return;
+          }
+        } catch (_) {
+          setAuthChecked(true);
+          setLoading(false);
+          return;
+        }
+      } else {
+        setAuthUser({ name: 'Ops User', role: 'Ops' });
+        setAuthChecked(true);
+      }
+
+      await loadAll();
+    }
+    init();
   }, []);
 
-  if (!isElectron) {
+  useEffect(() => {
+    if (!hasApi || !authUser) return undefined;
+    return window.utilityApi.onBaseLoaded((meta) => {
+      setBootstrap((prev) => ({ ...prev, baseMeta: meta }));
+    });
+  }, [hasApi, authUser?.id]);
+
+  const handleAuthenticated = async (user) => {
+    setAuthUser(user);
+    setSelectedEntity(null);
+    setNav('entities');
+    setLoading(true);
+    await loadAll();
+  };
+
+  const handleLogout = async () => {
+    if (window.utilityApi?.logoutUser) {
+      await window.utilityApi.logoutUser();
+    }
+    setAuthUser(null);
+    setEntities([]);
+    setSelectedEntity(null);
+  };
+
+  if (!hasApi) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6 text-center">
         <div className="bg-white rounded-2xl p-8 border border-slate-200 max-w-md space-y-2 shadow-sm">
-          <h1 className="text-base font-bold text-slate-900">Desktop Electron Mode Required</h1>
-          <p className="text-xs text-slate-500">
-            Launch via <code className="font-mono">npm start</code> or <code className="font-mono">run-utility.bat</code> to access the CPCB Excel Base &amp; Master Database.
-          </p>
+          <h1 className="text-base font-bold text-slate-900">Initializing API Client...</h1>
         </div>
       </div>
     );
   }
 
-  const currentUser = { name: 'Ops User', role: 'Ops' };
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 p-6 text-xs text-slate-500">
+        Checking session...
+      </div>
+    );
+  }
+
+  if (isWebMode && !authUser) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  const currentUser = {
+    name: authUser?.name || 'Ops User',
+    email: authUser?.email || '',
+    role: 'Ops',
+  };
 
   return (
     <div className="flex flex-col h-screen bg-slate-100 text-slate-800">
@@ -136,10 +201,23 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-            <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="text-slate-500 font-medium">Role:</span>
-            <span className="font-bold text-slate-900">Ops</span>
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <UserCheck className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="font-semibold text-slate-800">{currentUser.name}</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold text-[10px]">Ops</span>
+            </div>
+            {isWebMode && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 text-xs font-semibold transition"
+                title="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Logout</span>
+              </button>
+            )}
           </div>
         </div>
       </header>

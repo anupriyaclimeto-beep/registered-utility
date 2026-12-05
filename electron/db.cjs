@@ -19,6 +19,11 @@ function getDbDir() {
     if (!fs.existsSync(customDataDir)) fs.mkdirSync(customDataDir, { recursive: true });
     return customDataDir;
   }
+  if (process.env.DATA_DIR) {
+    const envDir = path.resolve(process.env.DATA_DIR);
+    if (!fs.existsSync(envDir)) fs.mkdirSync(envDir, { recursive: true });
+    return envDir;
+  }
   let base;
   try {
     const { app } = require('electron');
