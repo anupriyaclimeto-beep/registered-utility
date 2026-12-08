@@ -7,7 +7,6 @@ import {
   Download,
   Mail,
   CheckCircle2,
-  RefreshCw,
   AlertCircle,
   Search,
   Copy,
@@ -15,7 +14,6 @@ import {
   X,
   Eye,
   RotateCcw,
-  ShieldAlert,
   Trash2,
   SlidersHorizontal,
   MoreVertical,
@@ -312,22 +310,6 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
       const updated = await window.utilityApi.retryFailedRows(activeRun.id);
       setActiveRun(updated);
       showMsg('Retried failed GST API rows.', 'success');
-    } catch (err) {
-      showMsg(err.message, 'error');
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const handleForceRefreshRow = async (rowId) => {
-    if (!activeRun) return;
-    setRunning(true);
-    try {
-      const updated = await window.utilityApi.forceRefreshRows(activeRun.id, [rowId]);
-      setActiveRun(updated);
-      const refreshed = updated.rows.find((r) => r.id === rowId);
-      if (refreshed) setDetailRow(refreshed);
-      showMsg('Row force-refreshed.', 'success');
     } catch (err) {
       showMsg(err.message, 'error');
     } finally {
@@ -984,15 +966,6 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                       className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
                     >
                       Clear
-                    </button>
-                    <button
-                      type="button"
-                      disabled={running}
-                      onClick={() => handleRunCheck(true)}
-                      className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 disabled:opacity-50"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Force Refresh
                     </button>
                     <button
                       type="button"
@@ -1950,16 +1923,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
               />
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleForceRefreshRow(detailRow.id)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 font-semibold"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  Force Refresh
-                </button>
-              </div>
+            <div className="flex items-center justify-end pt-2 border-t border-slate-100">
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setDetailRow(null)}
