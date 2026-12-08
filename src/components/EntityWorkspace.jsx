@@ -282,11 +282,11 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
     }
   };
 
-  const handleDownloadSummaryExcel = async () => {
+  const handleDownloadSummaryExcel = async (transactionType = null) => {
     if (!activeRun) return;
-    const res = await window.utilityApi.exportClientExcel(activeRun.id);
+    const res = await window.utilityApi.exportClientExcel(activeRun.id, transactionType);
     if (res?.success) {
-      showMsg('Excel downloaded successfully.', 'success');
+      showMsg(`${transactionType ? `${transactionType} ` : ''}Excel downloaded successfully.`, 'success');
     } else if (res?.error) {
       showMsg(res.error, 'error');
     }
@@ -649,13 +649,38 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
 
           {activeRun && (
             <>
-              <button
-                onClick={handleDownloadSummaryExcel}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Excel</span>
-              </button>
+              {(activeRun.summaryByTx?.Purchase?.total || 0) > 0 && (
+                <button
+                  onClick={() => handleDownloadSummaryExcel('Purchase')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition"
+                  title="Download Purchase Excel with Registration Counts & Reg/Unreg Summary"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Purchase Excel</span>
+                </button>
+              )}
+
+              {(activeRun.summaryByTx?.Sales?.total || 0) > 0 && (
+                <button
+                  onClick={() => handleDownloadSummaryExcel('Sales')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition"
+                  title="Download Sales Excel with Registration Counts & Reg/Unreg Summary"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Sales Excel</span>
+                </button>
+              )}
+
+              {(activeRun.summaryByTx?.Purchase?.total || 0) === 0 &&
+                (activeRun.summaryByTx?.Sales?.total || 0) === 0 && (
+                  <button
+                    onClick={() => handleDownloadSummaryExcel(null)}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Excel</span>
+                  </button>
+                )}
 
               <div className="relative">
                 <button

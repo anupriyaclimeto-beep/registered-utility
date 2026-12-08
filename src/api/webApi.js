@@ -189,8 +189,13 @@ export function installWebApi() {
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    exportClientExcel: (runId) =>
-      apiDownload(`/api/checks/run/${encodeURIComponent(runId)}/export-client`, {}, 'Registration_Status.xlsx'),
+    exportClientExcel: (runId, transactionType = null) => {
+      const qs = transactionType ? `?tx=${encodeURIComponent(transactionType)}` : '';
+      const fallback = transactionType
+        ? `${transactionType}_Registration_Status.xlsx`
+        : 'Registration_Status.xlsx';
+      return apiDownload(`/api/checks/run/${encodeURIComponent(runId)}/export-client${qs}`, {}, fallback);
+    },
     exportOriginalExcel: (runId) =>
       apiDownload(`/api/checks/run/${encodeURIComponent(runId)}/export-original`, {}, 'All_Entries_Status.xlsx'),
     exportConfirmationExcel: (runId) =>

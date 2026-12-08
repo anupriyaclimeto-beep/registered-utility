@@ -543,9 +543,13 @@ app.get('/api/checks/run/:runId/export-client', requireAuth, async (req, res, ne
   try {
     const run = await store.getCheckRunDetail(req.user.id, req.params.runId);
     if (!run) return res.status(404).json({ success: false, error: 'Check run not found' });
-    const fileName = suggestClientReportFileName(run);
-    await streamTempExcel(res, fileName, (tmpPath) => writeClientReportExcel(run, tmpPath));
-    await store.appendAuditLog(req.user.id, 'CLIENT_REPORT_EXPORTED', run.internalRefNo, { runId: req.params.runId }, req.user.name);
+    const rawTx = String(req.query.tx || '').trim();
+    const transactionType = rawTx === 'Purchase' || rawTx === 'Sales' ? rawTx : null;
+    const fileName = suggestClientReportFileName(run, transactionType);
+    await streamTempExcel(res, fileName, (tmpPath) =>
+      writeClientReportExcel(run, tmpPath, { transactionType })
+    );
+    await store.appendAuditLog(req.user.id, 'CLIENT_REPORT_EXPORTED', run.internalRefNo, { runId: req.params.runId, transactionType }, req.user.name);
   } catch (err) {
     next(err);
   }

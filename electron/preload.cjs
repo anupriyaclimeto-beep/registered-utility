@@ -40,7 +40,8 @@ contextBridge.exposeInMainWorld('utilityApi', {
   retryFailedRows: (runId) => ipcRenderer.invoke('checks:retryFailed', runId),
   forceRefreshRows: (runId, rowIds) => ipcRenderer.invoke('checks:forceRefreshRows', runId, rowIds),
   markConfirmation: (runId, payload) => ipcRenderer.invoke('checks:markConfirmation', runId, payload),
-  exportClientExcel: (runId) => ipcRenderer.invoke('checks:exportClientExcel', runId),
+  exportClientExcel: (runId, transactionType = null) =>
+    ipcRenderer.invoke('checks:exportClientExcel', runId, transactionType),
   exportOriginalExcel: (runId) => ipcRenderer.invoke('checks:exportOriginalExcel', runId),
   exportConfirmationExcel: (runId) => ipcRenderer.invoke('checks:exportConfirmationExcel', runId),
 

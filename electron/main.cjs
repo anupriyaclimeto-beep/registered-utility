@@ -321,18 +321,19 @@ ipcMain.handle('checks:markConfirmation', async (_, runId, payload) => {
   return updateRunRowConfirmation(runId, payload);
 });
 
-ipcMain.handle('checks:exportClientExcel', async (_, runId) => {
+ipcMain.handle('checks:exportClientExcel', async (_, runId, transactionType = null) => {
   const run = db.getCheckRunDetail(runId);
   if (!run) return { success: false, error: 'Check run not found' };
-  const defaultName = suggestClientReportFileName(run);
+  const cleanTx = transactionType === 'Purchase' || transactionType === 'Sales' ? transactionType : null;
+  const defaultName = suggestClientReportFileName(run, cleanTx);
   const { canceled, filePath } = await dialog.showSaveDialog({
-    title: 'Download Client Registration Status Excel',
+    title: cleanTx ? `Download ${cleanTx} Registration Status Excel` : 'Download Client Registration Status Excel',
     defaultPath: defaultName,
     filters: [{ name: 'Excel Files', extensions: ['xlsx'] }],
   });
   if (canceled || !filePath) return { success: false, cancelled: true };
-  await writeClientReportExcel(run, filePath);
-  db.appendAuditLog('CLIENT_REPORT_EXPORTED', run.internalRefNo, { runId, filePath });
+  await writeClientReportExcel(run, filePath, { transactionType: cleanTx });
+  db.appendAuditLog('CLIENT_REPORT_EXPORTED', run.internalRefNo, { runId, filePath, transactionType: cleanTx });
   return { success: true, filePath };
 });
 
