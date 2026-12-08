@@ -49,6 +49,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
 
   // Tabs & Filters
   const [activeTab, setActiveTab] = useState('Purchase'); // 'Purchase' | 'Sales'
+  const [sheetFilter, setSheetFilter] = useState('all'); // Sheet-wise sub-filter within tab
   const [gstFilters, setGstFilters] = useState([]); // Multi-select GST statuses
   const [panFilters, setPanFilters] = useState([]); // Multi-select PAN statuses
   const [entityTypeFilter, setEntityTypeFilter] = useState('all');
@@ -100,11 +101,13 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
             (t) => (detail?.summaryByTx?.[t]?.total || 0) > 0
           );
           setActiveTab(firstWithRows || validTx[0]?.value || 'Purchase');
+          setSheetFilter('all');
         }
       } else {
         setActiveRun(null);
         setShowUploadPanel(true);
         setActiveTab(validTx[0]?.value || 'Purchase');
+        setSheetFilter('all');
       }
     }
     load();
@@ -138,14 +141,21 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
       const txWarnings = [];
       const prepared = [];
       for (const s of res.sheets) {
-        const hintText = `${s.sheetName} ${s.fileName}`.toLowerCase();
+        const sheetLower = String(s.sheetName || '').toLowerCase();
+        const fileLower = String(s.fileName || '').toLowerCase();
+        const detectTx = (txt) => {
+          if (/purch|procure|buy|inward/.test(txt)) return 'Purchase';
+          if (/sale|sell|outward/.test(txt)) return 'Sales';
+          return null;
+        };
+        const detectedTx = detectTx(sheetLower) || detectTx(fileLower);
         let guessedTx = defaultTx;
         let disallowedReason = '';
 
-        if (/sale/.test(hintText)) {
+        if (detectedTx === 'Sales') {
           if (allowedTxTypes.some((t) => t.value === 'Sales')) guessedTx = 'Sales';
           else disallowedReason = `${s.fileName} (${s.sheetName}): Sales Excel is not accepted for Brand Owner clients (only Purchase allowed).`;
-        } else if (/purch|procure|buy|inward/.test(hintText)) {
+        } else if (detectedTx === 'Purchase') {
           if (allowedTxTypes.some((t) => t.value === 'Purchase')) guessedTx = 'Purchase';
           else disallowedReason = `${s.fileName} (${s.sheetName}): Purchase Excel is not accepted for Importer clients (only Sales allowed).`;
         }
@@ -239,6 +249,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
       setUploadedSheets([]);
       const firstTx = selected[0]?.transactionType || 'Purchase';
       setActiveTab(firstTx);
+      setSheetFilter('all');
       showMsg(`Check completed: ${res.rows?.length || 0} parties verified.`, 'success');
     } catch (err) {
       showMsg('Check error: ' + err.message, 'error');
@@ -326,10 +337,40 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
 
   const salesLabel = allowedTxTypes.find((t) => t.value === 'Sales')?.label || 'Sales';
 
+  const availableTabSheets = useMemo(() => {
+    if (!activeRun?.rows) return [];
+    const txRows = activeRun.rows.filter((r) => r.transactionType === activeTab);
+    const countMap = new Map();
+    for (const r of txRows) {
+      const sh = r.sourceSheet && String(r.sourceSheet).trim();
+      if (!sh) continue;
+      countMap.set(sh, (countMap.get(sh) || 0) + 1);
+    }
+    const ordered = [];
+    (activeRun.sheetsMeta || []).forEach((m) => {
+      if (
+        m.transactionType === activeTab &&
+        m.sheetName &&
+        countMap.has(m.sheetName) &&
+        !ordered.some((o) => o.name === m.sheetName)
+      ) {
+        ordered.push({ name: m.sheetName, count: countMap.get(m.sheetName) });
+      }
+    });
+    for (const [name, count] of countMap.entries()) {
+      if (!ordered.some((o) => o.name === name)) ordered.push({ name, count });
+    }
+    return ordered;
+  }, [activeRun, activeTab]);
+
   const tabRows = useMemo(() => {
     if (!activeRun?.rows) return [];
-    return activeRun.rows.filter((r) => r.transactionType === activeTab);
-  }, [activeRun, activeTab]);
+    return activeRun.rows.filter(
+      (r) =>
+        r.transactionType === activeTab &&
+        (sheetFilter === 'all' || r.sourceSheet === sheetFilter)
+    );
+  }, [activeRun, activeTab, sheetFilter]);
 
   const availableStates = useMemo(() => {
     const set = new Set();
@@ -416,6 +457,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
   };
 
   const hasActiveFilters =
+    sheetFilter !== 'all' ||
     gstFilters.length > 0 ||
     panFilters.length > 0 ||
     entityTypeFilter !== 'all' ||
@@ -425,6 +467,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
     searchText.trim() !== '';
 
   const clearAllFilters = () => {
+    setSheetFilter('all');
     setGstFilters([]);
     setPanFilters([]);
     setEntityTypeFilter('all');
@@ -986,7 +1029,10 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                       return (
                         <button
                           key={t.key}
-                          onClick={() => setActiveTab(t.key)}
+                          onClick={() => {
+                            setActiveTab(t.key);
+                            setSheetFilter('all');
+                          }}
                           className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
                             isAct
                               ? 'bg-white text-slate-900 shadow-sm'
@@ -1087,6 +1133,37 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                 )}
               </div>
             </div>
+
+            {availableTabSheets.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100">
+                <span className="text-[11px] font-semibold text-slate-500 mr-1">Sheets:</span>
+                <button
+                  type="button"
+                  onClick={() => setSheetFilter('all')}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition ${
+                    sheetFilter === 'all'
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Sheets ({availableTabSheets.reduce((s, sh) => s + sh.count, 0)})
+                </button>
+                {availableTabSheets.map((sh) => (
+                  <button
+                    key={sh.name}
+                    type="button"
+                    onClick={() => setSheetFilter(sh.name)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition ${
+                      sheetFilter === sh.name
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {sh.name} ({sh.count})
+                  </button>
+                ))}
+              </div>
+            )}
 
             {showFiltersDrawer && (
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">

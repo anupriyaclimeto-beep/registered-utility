@@ -1,16 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import {
   Building2,
-  Briefcase,
-  Database,
   UserCheck,
   ShieldCheck,
   LogOut,
 } from 'lucide-react';
 import EntityMasterView from './components/EntityMasterView';
 import EntityWorkspace from './components/EntityWorkspace';
-import BdLeadsView from './components/BdLeadsView';
-import MasterDbView from './components/MasterDbView';
 import AuthScreen from './components/AuthScreen';
 
 export default function App() {
@@ -175,30 +171,6 @@ export default function App() {
               <Building2 className="w-3.5 h-3.5 text-emerald-600" />
               Entities &amp; Checks
             </button>
-            <button
-              onClick={() => {
-                setNav('bd');
-                setSelectedEntity(null);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                nav === 'bd' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
-              BD Leads
-            </button>
-            <button
-              onClick={() => {
-                setNav('master');
-                setSelectedEntity(null);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-                nav === 'master' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5 text-teal-600" />
-              Master DB (Excel)
-            </button>
           </div>
 
           <div className="flex items-center gap-2">
@@ -228,7 +200,7 @@ export default function App() {
           <div className="p-12 text-center text-xs text-slate-500">
             Loading Base Excel &amp; Central Master Database...
           </div>
-        ) : nav === 'entities' && selectedEntity ? (
+        ) : selectedEntity ? (
           <EntityWorkspace
             entity={selectedEntity}
             currentUser={currentUser}
@@ -237,21 +209,13 @@ export default function App() {
               loadAll();
             }}
           />
-        ) : nav === 'entities' ? (
+        ) : (
           <EntityMasterView
             entities={entities}
             registrationTypes={bootstrap.registrationTypes}
             flags={bootstrap.config?.flags}
             onSelectEntity={(ent) => setSelectedEntity(ent)}
             onRefreshEntities={loadAll}
-          />
-        ) : nav === 'bd' ? (
-          <BdLeadsView flags={bootstrap.config?.flags} />
-        ) : (
-          <MasterDbView
-            baseMeta={bootstrap.baseMeta}
-            currentUser={currentUser}
-            onBaseUpdated={(meta) => setBootstrap((prev) => ({ ...prev, baseMeta: meta }))}
           />
         )}
       </main>

@@ -71,15 +71,83 @@ async function writeClientReportExcel(run, targetFilePath) {
   workbook.created = new Date();
 
   const allRows = [...(run.rows || [])];
-  const txGroups = ['Purchase', 'Sales']
-    .map((tx) => ({
-      name: tx,
-      rows: allRows.filter((r) => r.transactionType === tx).sort((a, b) => a.srNo - b.srNo),
-    }))
-    .filter((g) => g.rows.length > 0);
 
-  if (txGroups.length === 0) {
-    txGroups.push({ name: 'Status Summary', rows: allRows });
+  const sanitizeTabName = (raw, usedSet, reservedSet) => {
+    const base = String(raw || 'Sheet')
+      .replace(/[\\/*?:[\]]/g, '_')
+      .trim() || 'Sheet';
+    let candidate = base.slice(0, 31);
+    let suffixIdx = 2;
+    while (usedSet.has(candidate.toLowerCase()) || reservedSet.has(candidate.toLowerCase())) {
+      const suffix = ` (${suffixIdx++})`;
+      candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+    }
+    usedSet.add(candidate.toLowerCase());
+    return candidate;
+  };
+
+  const reservedTabNames = new Set(['registration counts', 'reg & unreg summary']);
+  const usedTabNames = new Set();
+
+  const sheetOrderMap = new Map();
+  (run.sheetsMeta || []).forEach((meta, idx) => {
+    const metaKey = `${String(meta.sheetName || '').trim()}::${meta.transactionType || ''}`;
+    if (!sheetOrderMap.has(metaKey)) sheetOrderMap.set(metaKey, idx);
+  });
+
+  const groupMap = new Map();
+  for (const r of allRows) {
+    const rawSheet = r.sourceSheet && String(r.sourceSheet).trim() ? String(r.sourceSheet).trim() : '';
+    const tx = r.transactionType || 'Status Summary';
+    const key = rawSheet ? `${rawSheet}::${tx}` : `TX::${tx}`;
+    if (!groupMap.has(key)) {
+      const orderKey = `${rawSheet}::${tx}`;
+      const orderIdx = sheetOrderMap.has(orderKey)
+        ? sheetOrderMap.get(orderKey)
+        : 9999 + groupMap.size;
+      groupMap.set(key, {
+        rawSheet,
+        txType: tx,
+        orderIdx,
+        rows: [],
+      });
+    }
+    groupMap.get(key).rows.push(r);
+  }
+
+  const sheetGroups = Array.from(groupMap.values())
+    .sort((a, b) => a.orderIdx - b.orderIdx)
+    .map((g, idx, arr) => {
+      g.rows.sort((a, b) => (a.srNo || 0) - (b.srNo || 0));
+      const sameSheetCount = g.rawSheet
+        ? arr.filter((other) => other.rawSheet && other.rawSheet.toLowerCase() === g.rawSheet.toLowerCase()).length
+        : 0;
+      const preferredName = g.rawSheet
+        ? sameSheetCount > 1 && g.txType
+          ? `${g.rawSheet} (${g.txType})`
+          : g.rawSheet
+        : g.txType || `Sheet ${idx + 1}`;
+      const summaryLabel =
+        g.rawSheet && g.txType && g.rawSheet.toLowerCase() !== g.txType.toLowerCase()
+          ? `${g.rawSheet} (${g.txType})`
+          : g.rawSheet || g.txType || 'Status Summary';
+      return {
+        name: sanitizeTabName(preferredName, usedTabNames, reservedTabNames),
+        rawSheet: g.rawSheet,
+        txType: g.txType,
+        summaryLabel,
+        rows: g.rows,
+      };
+    });
+
+  if (sheetGroups.length === 0) {
+    sheetGroups.push({
+      name: 'Status Summary',
+      rawSheet: '',
+      txType: 'Status Summary',
+      summaryLabel: 'Status Summary',
+      rows: [],
+    });
   }
 
   const thinBorder = {
@@ -92,10 +160,26 @@ async function writeClientReportExcel(run, targetFilePath) {
   const creamFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFF9CC' } }; // Soft cream-yellow (Cols A-D)
   const whiteFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
   const unregFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+  const greenFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+  const roseFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
+  const headerGrayFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   const allRegs = run.registrationDetails || [];
 
-  for (const grp of txGroups) {
-    const ws = workbook.addWorksheet(grp.name.slice(0, 31));
+  const isRegisteredStatus = (res) =>
+    Boolean(
+      res &&
+        res !== 'Not Registered' &&
+        res !== 'Not Registered – Expected Source' &&
+        res !== 'Not Applicable – Foreign Party' &&
+        res !== 'Insufficient Data'
+    );
+
+  // Collect per-company summary across all transaction groups for the extra summary sheets
+  const companySummaries = [];
+  const allEntityTypesSet = new Set();
+
+  for (const grp of sheetGroups) {
+    const ws = workbook.addWorksheet(grp.name);
     ws.views = [{ state: 'frozen', ySplit: 2 }];
 
     ws.columns = [
@@ -164,6 +248,7 @@ async function writeClientReportExcel(run, targetFilePath) {
 
       const matchedRegs = allRegs.filter((reg) => {
         if (reg.transactionType !== r.transactionType) return false;
+        if (reg.sourceSheet && r.sourceSheet && reg.sourceSheet !== r.sourceSheet) return false;
         if (reg.checkLevel === 'GST Level') {
           return reg.gstinChecked === targetKey || (r.validGstin && reg.regGstin === r.validGstin);
         }
@@ -178,8 +263,13 @@ async function writeClientReportExcel(run, targetFilePath) {
       });
 
       const regRowMap = new Map();
+      const typeCounts = {};
+      let hasAnyGstReg = false;
+      let hasAnyPanReg = false;
+
       for (const reg of matchedRegs) {
         const typeKey = reg.regType || 'Registered';
+        const shortType = formatShortEntityType(typeKey);
         const appVal =
           reg.regNumber && reg.regNumber !== '–'
             ? String(reg.regNumber).trim()
@@ -190,25 +280,39 @@ async function writeClientReportExcel(run, targetFilePath) {
         if (!regRowMap.has(rowKey)) {
           regRowMap.set(rowKey, {
             rawType: typeKey,
-            shortType: formatShortEntityType(typeKey),
+            shortType,
             hasPan: false,
             hasGst: false,
             appVal,
             gstRegGstins: new Set(),
             panRegGstins: new Set(),
           });
+          typeCounts[shortType] = (typeCounts[shortType] || 0) + 1;
+          allEntityTypesSet.add(shortType);
         }
         const entry = regRowMap.get(rowKey);
         const regGstinClean = reg.regGstin && reg.regGstin !== '–' ? String(reg.regGstin).trim() : '';
         if (reg.checkLevel === 'PAN Level') {
           entry.hasPan = true;
+          hasAnyPanReg = true;
           if (regGstinClean) entry.panRegGstins.add(regGstinClean);
         }
         if (reg.checkLevel === 'GST Level') {
           entry.hasGst = true;
+          hasAnyGstReg = true;
           if (regGstinClean) entry.gstRegGstins.add(regGstinClean);
         }
       }
+
+      companySummaries.push({
+        txType: grp.summaryLabel,
+        companyName: entityDisplay,
+        gstin: gstDisplay,
+        typeCounts,
+        totalRegistrations: regRowMap.size,
+        gstRegistered: hasAnyGstReg || isRegisteredStatus(r.gstOverallResult),
+        panRegistered: hasAnyPanReg || isRegisteredStatus(r.panOverallResult),
+      });
 
       let subRows = Array.from(regRowMap.values()).sort((a, b) =>
         a.shortType.localeCompare(b.shortType)
@@ -305,6 +409,210 @@ async function writeClientReportExcel(run, targetFilePath) {
         ws.mergeCells(`D${startRowNum}:D${endRowNum}`);
       }
     });
+  }
+
+  // ==================================
+  // Extra Sheet 1: Registration Counts (Company-wise Entity Type Counts)
+  // ==================================
+  const entityTypeCols = Array.from(allEntityTypesSet).sort();
+  if (entityTypeCols.length === 0) {
+    entityTypeCols.push('Brand Owner', 'Importer', 'Producer');
+  }
+
+  const wsCounts = workbook.addWorksheet('Registration Counts');
+  wsCounts.views = [{ state: 'frozen', ySplit: 1 }];
+  const countColumns = [
+    { header: 'Sr. No.', key: 'srNo', width: 9 },
+    { header: 'Sheet / Transaction', key: 'txType', width: 22 },
+    { header: 'Company Name', key: 'companyName', width: 32 },
+    { header: 'GSTIN', key: 'gstin', width: 20 },
+    ...entityTypeCols.map((et, idx) => ({ header: et, key: `et_${idx}`, width: Math.max(15, et.length + 4) })),
+    { header: 'Total Registrations', key: 'totalRegs', width: 20 },
+  ];
+  wsCounts.columns = countColumns;
+
+  const countsHdr = wsCounts.getRow(1);
+  countsHdr.height = 24;
+  for (let c = 1; c <= countColumns.length; c++) {
+    const cell = countsHdr.getCell(c);
+    cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+    cell.fill = headerGrayFill;
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  }
+
+  companySummaries.forEach((cs, idx) => {
+    const rowObj = {
+      srNo: idx + 1,
+      txType: cs.txType,
+      companyName: cs.companyName,
+      gstin: cs.gstin,
+      totalRegs: cs.totalRegistrations,
+    };
+    entityTypeCols.forEach((et, eIdx) => {
+      rowObj[`et_${eIdx}`] = cs.typeCounts[et] || 0;
+    });
+    const row = wsCounts.addRow(rowObj);
+    row.height = 21;
+    for (let c = 1; c <= countColumns.length; c++) {
+      const cell = row.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { color: { argb: 'FF0F172A' }, size: 10, bold: c === countColumns.length };
+      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
+      cell.fill = c <= 4 ? creamFill : whiteFill;
+      if (c > 4 && Number(cell.value) > 0) {
+        cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+      }
+    }
+  });
+
+  if (companySummaries.length > 0) {
+    const lastCountRow = 1 + companySummaries.length;
+    const colLetter = (colNum) => {
+      let n = colNum;
+      let s = '';
+      while (n > 0) {
+        const m = (n - 1) % 26;
+        s = String.fromCharCode(65 + m) + s;
+        n = Math.floor((n - 1) / 26);
+      }
+      return s;
+    };
+    const totRowObj = {
+      srNo: '',
+      txType: '',
+      companyName: `TOTAL (${companySummaries.length} Companies)`,
+      gstin: '',
+      totalRegs: { formula: `SUM(${colLetter(countColumns.length)}2:${colLetter(countColumns.length)}${lastCountRow})` },
+    };
+    entityTypeCols.forEach((_, eIdx) => {
+      const colL = colLetter(5 + eIdx);
+      totRowObj[`et_${eIdx}`] = { formula: `SUM(${colL}2:${colL}${lastCountRow})` };
+    });
+    const totRow = wsCounts.addRow(totRowObj);
+    totRow.height = 22;
+    for (let c = 1; c <= countColumns.length; c++) {
+      const cell = totRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+      cell.fill = headerGrayFill;
+      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
+    }
+  }
+
+  // ==================================
+  // Extra Sheet 2: Reg & Unreg Summary (As per GST / As per PAN)
+  // ==================================
+  const wsRegUnreg = workbook.addWorksheet('Reg & Unreg Summary');
+  wsRegUnreg.views = [{ state: 'frozen', ySplit: 2 }];
+  wsRegUnreg.columns = [
+    { key: 'srNo', width: 9 },
+    { key: 'txType', width: 22 },
+    { key: 'companyName', width: 32 },
+    { key: 'gstin', width: 20 },
+    { key: 'gstReg', width: 16 },
+    { key: 'gstUnreg', width: 16 },
+    { key: 'panReg', width: 16 },
+    { key: 'panUnreg', width: 16 },
+  ];
+
+  wsRegUnreg.getRow(1).values = [
+    'Sr. No.',
+    'Sheet / Transaction',
+    'Company Name',
+    'GSTIN',
+    'As per GST',
+    null,
+    'As per PAN',
+    null,
+  ];
+  wsRegUnreg.getRow(2).values = [
+    null,
+    null,
+    null,
+    null,
+    'Registered',
+    'Unregistered',
+    'Registered',
+    'Unregistered',
+  ];
+
+  wsRegUnreg.mergeCells('A1:A2');
+  wsRegUnreg.mergeCells('B1:B2');
+  wsRegUnreg.mergeCells('C1:C2');
+  wsRegUnreg.mergeCells('D1:D2');
+  wsRegUnreg.mergeCells('E1:F1');
+  wsRegUnreg.mergeCells('G1:H1');
+
+  [1, 2].forEach((rowIdx) => {
+    const hdr = wsRegUnreg.getRow(rowIdx);
+    hdr.height = 22;
+    for (let c = 1; c <= 8; c++) {
+      const cell = hdr.getCell(c);
+      cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+      cell.fill = headerGrayFill;
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    }
+  });
+
+  companySummaries.forEach((cs, idx) => {
+    const row = wsRegUnreg.addRow({
+      srNo: idx + 1,
+      txType: cs.txType,
+      companyName: cs.companyName,
+      gstin: cs.gstin,
+      gstReg: cs.gstRegistered ? 'Yes' : null,
+      gstUnreg: !cs.gstRegistered ? 'Yes' : null,
+      panReg: cs.panRegistered ? 'Yes' : null,
+      panUnreg: !cs.panRegistered ? 'Yes' : null,
+    });
+    row.height = 21;
+    for (let c = 1; c <= 8; c++) {
+      const cell = row.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { color: { argb: 'FF0F172A' }, size: 10 };
+      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
+      if (c <= 4) {
+        cell.fill = creamFill;
+      } else if (c === 5 || c === 7) {
+        if (cell.value === 'Yes') {
+          cell.fill = greenFill;
+          cell.font = { bold: true, color: { argb: 'FF15803D' }, size: 10 };
+        } else {
+          cell.fill = whiteFill;
+        }
+      } else {
+        if (cell.value === 'Yes') {
+          cell.fill = roseFill;
+          cell.font = { bold: true, color: { argb: 'FF9F1239' }, size: 10 };
+        } else {
+          cell.fill = whiteFill;
+        }
+      }
+    }
+  });
+
+  if (companySummaries.length > 0) {
+    const lastRow = 2 + companySummaries.length;
+    const totRow = wsRegUnreg.addRow({
+      srNo: '',
+      txType: '',
+      companyName: `TOTAL (${companySummaries.length} Companies)`,
+      gstin: '',
+      gstReg: { formula: `COUNTA(E3:E${lastRow})` },
+      gstUnreg: { formula: `COUNTA(F3:F${lastRow})` },
+      panReg: { formula: `COUNTA(G3:G${lastRow})` },
+      panUnreg: { formula: `COUNTA(H3:H${lastRow})` },
+    });
+    totRow.height = 22;
+    for (let c = 1; c <= 8; c++) {
+      const cell = totRow.getCell(c);
+      cell.border = thinBorder;
+      cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+      cell.fill = headerGrayFill;
+      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
+    }
   }
 
   await workbook.xlsx.writeFile(targetFilePath);
