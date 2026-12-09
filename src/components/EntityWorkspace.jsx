@@ -35,7 +35,6 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
   const [showUploadPanel, setShowUploadPanel] = useState(false);
   const [uploadedSheets, setUploadedSheets] = useState([]);
   const [uploadErrors, setUploadErrors] = useState([]);
-  const [checkFy, setCheckFy] = useState(entity.financialYear || '2026-27');
   const [mergeDuplicates, setMergeDuplicates] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [mappingSheetId, setMappingSheetId] = useState(null);
@@ -225,12 +224,13 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
       showMsg('Please select at least one sheet to run check.', 'error');
       return;
     }
+    const detectedFy = selected.find((s) => s.primaryDetectedFy)?.primaryDetectedFy || entity.financialYear || '2026-27';
     setRunning(true);
     setCheckProgress({ status: 'Starting verification engine...', percent: 5 });
     try {
       const res = await window.utilityApi.runCheck({
         entityId: entity.id,
-        financialYear: checkFy,
+        financialYear: detectedFy,
         forceRefresh,
         mergeDuplicates,
         sheets: selected.map((s) => ({
@@ -400,6 +400,8 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
         return 'Unregistered (Expected)';
       case 'Not Applicable – Foreign Party':
         return 'Foreign Party';
+      case 'Insufficient Data':
+        return 'GST N/A';
       default:
         return raw || 'Unregistered';
     }
@@ -686,7 +688,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                 <button
                   onClick={() => setShowMoreMenu((v) => !v)}
                   className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 transition"
-                  title="More actions (Email Draft, Confirm All, Clear)"
+                  title="More actions (Clear, Delete)"
                 >
                   <MoreVertical className="w-4 h-4" />
                 </button>
@@ -695,57 +697,23 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                   <>
                     <div className="fixed inset-0 z-20" onClick={() => setShowMoreMenu(false)} />
                     <div className="absolute right-0 mt-1.5 w-60 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-30 text-xs">
-                      <button
-                        onClick={() => {
-                          setShowMoreMenu(false);
-                          handleDownloadConfirmation();
-                        }}
-                        className="w-full px-3.5 py-2 text-left hover:bg-emerald-50 flex items-center gap-2 text-emerald-800 font-semibold"
-                        title="Export only Non-Eligible / Unregistered / Insufficient unique parties in 8 clean columns for client confirmation"
-                      >
-                        <Download className="w-3.5 h-3.5 text-emerald-600" />
-                        Download Confirmation Sheet
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setShowMoreMenu(false);
-                          setShowEmailModal(true);
-                        }}
-                        className="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 font-medium"
-                      >
-                        <Mail className="w-3.5 h-3.5 text-indigo-600" />
-                        Open Email Draft
-                      </button>
-
-                      {tabRows.length > 0 && (
-                        <button
-                          onClick={() => {
-                            setShowMoreMenu(false);
-                            handleMarkConfirmation({ transactionType: activeTab, confirmed: true });
-                          }}
-                          className="w-full px-3.5 py-2 text-left hover:bg-slate-50 flex items-center gap-2 text-slate-700 font-medium"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          Confirm All {activeTab}
-                        </button>
-                      )}
-
                       {activeRun.failedApiCount > 0 && (
-                        <button
-                          onClick={() => {
-                            setShowMoreMenu(false);
-                            handleRetryFailed();
-                          }}
-                          disabled={running}
-                          className="w-full px-3.5 py-2 text-left hover:bg-amber-50 flex items-center gap-2 text-amber-700 font-medium"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Retry Failed GST API ({activeRun.failedApiCount})
-                        </button>
+                        <>
+                          <button
+                            onClick={() => {
+                              setShowMoreMenu(false);
+                              handleRetryFailed();
+                            }}
+                            disabled={running}
+                            className="w-full px-3.5 py-2 text-left hover:bg-amber-50 flex items-center gap-2 text-amber-700 font-medium"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            Retry Failed GST API ({activeRun.failedApiCount})
+                          </button>
+                          <div className="my-1 border-t border-slate-100" />
+                        </>
                       )}
 
-                      <div className="my-1 border-t border-slate-100" />
                       {tabRows.length > 0 && (
                         <button
                           onClick={() => {
@@ -806,18 +774,6 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                <label className="text-[11px] font-medium text-slate-600 flex items-center gap-1 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200">
-                  <span>FY:</span>
-                  <select
-                    value={checkFy}
-                    onChange={(e) => setCheckFy(e.target.value)}
-                    className="bg-transparent font-bold text-slate-800 focus:outline-none"
-                  >
-                    <option value="2025-26">2025-26</option>
-                    <option value="2026-27">2026-27</option>
-                    <option value="2027-28">2027-28</option>
-                  </select>
-                </label>
                 {activeRun && (
                   <button
                     onClick={() => setShowUploadPanel(false)}
@@ -915,6 +871,11 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                             <span className="text-[11px] font-normal text-slate-500 shrink-0">
                               ({s.rowCount})
                             </span>
+                            {s.primaryDetectedFy && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 bg-emerald-100 text-emerald-800">
+                                FY: {(s.detectedFys || [s.primaryDetectedFy]).join(', ')}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 truncate">
                             Party: <strong className="text-slate-700">{s.mapping?.partyName || '–'}</strong>
@@ -1206,7 +1167,7 @@ export default function EntityWorkspace({ entity, currentUser, onBack }) {
                     <option value="Inactive / Possibly Revoked">Possibly Revoked</option>
                     <option value="Not Registered – Expected Source">Expected Source</option>
                     <option value="Not Applicable – Foreign Party">Foreign Party</option>
-                    <option value="Insufficient Data">Insufficient Data</option>
+                    <option value="Insufficient Data">GST N/A</option>
                   </select>
                 </div>
 

@@ -641,6 +641,8 @@ export default function EntityMasterView({
                   onChange={(e) => setFinancialYear(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white"
                 >
+                  <option value="2023-24">FY 2023-24</option>
+                  <option value="2024-25">FY 2024-25</option>
                   <option value="2025-26">FY 2025-26</option>
                   <option value="2026-27">FY 2026-27</option>
                   <option value="2027-28">FY 2027-28</option>

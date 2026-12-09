@@ -298,6 +298,188 @@ function autoDetectColumnMapping(headers, rows, transactionType = null) {
   return mapping;
 }
 
+function normalizeFinancialYear(rawVal) {
+  const s = String(rawVal || '').trim().toUpperCase();
+  if (!s) return null;
+  // Matches: 2025-26, 2025-2026, FY 25-26, FY2025-26, 25/26, 2025 / 26
+  const m4 = s.match(/\b(20\d{2})\s*[-/]\s*(?:20)?(\d{2})\b/);
+  if (m4) {
+    const startYear = Number(m4[1]);
+    const endTwo = Number(m4[2]);
+    if (endTwo === (startYear + 1) % 100) {
+      return `${startYear}-${String(endTwo).padStart(2, '0')}`;
+    }
+  }
+  const m2 = s.match(/(?:^|\bFY\s*|\b)(\d{2})\s*[-/]\s*(\d{2})\b/);
+  if (m2) {
+    const startTwo = Number(m2[1]);
+    const endTwo = Number(m2[2]);
+    if (startTwo >= 18 && startTwo <= 45 && endTwo === (startTwo + 1) % 100) {
+      return `20${String(startTwo).padStart(2, '0')}-${String(endTwo).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+function fyFromYearMonth(year, month1To12) {
+  if (!year || !month1To12 || month1To12 < 1 || month1To12 > 12) return null;
+  if (year < 2015 || year > 2045) return null;
+  const fyStart = month1To12 >= 4 ? year : year - 1;
+  return `${fyStart}-${String((fyStart + 1) % 100).padStart(2, '0')}`;
+}
+
+function parseDateValueToFy(rawVal, preferMdy = false) {
+  if (rawVal === null || rawVal === undefined) return null;
+  if (typeof rawVal === 'number' && rawVal >= 40000 && rawVal <= 60000) {
+    const d = new Date(Math.round((rawVal - 25569) * 86400 * 1000));
+    if (!Number.isNaN(d.getTime())) {
+      return fyFromYearMonth(d.getUTCFullYear(), d.getUTCMonth() + 1);
+    }
+  }
+  const s = String(rawVal).trim();
+  if (!s) return null;
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 40000 && serial <= 60000) {
+      const d = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      if (!Number.isNaN(d.getTime())) {
+        return fyFromYearMonth(d.getUTCFullYear(), d.getUTCMonth() + 1);
+      }
+    }
+  }
+
+  // ISO YYYY-MM-DD or YYYY/MM/DD
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  if (iso) {
+    return fyFromYearMonth(Number(iso[1]), Number(iso[2]));
+  }
+
+  // Slash or dash numeric: DD/MM/YYYY or MM/DD/YYYY (with 2 or 4 digit year)
+  const num = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b/);
+  if (num) {
+    const a = Number(num[1]);
+    const b = Number(num[2]);
+    let y = Number(num[3]);
+    if (y < 100) y += 2000;
+    let month;
+    if (a > 12 && b >= 1 && b <= 12) month = b;
+    else if (b > 12 && a >= 1 && a <= 12) month = a;
+    else month = preferMdy ? a : b;
+    return fyFromYearMonth(y, month);
+  }
+
+  // Text month like 11-Apr-2025 or Apr 2025
+  const MONTHS = {
+    jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+    jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const txt = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[\s,-]*(?:20)?(\d{2,4})\b/i);
+  if (txt) {
+    const m = MONTHS[txt[1].toLowerCase()];
+    let y = Number(txt[2]);
+    if (y < 100) y += 2000;
+    return fyFromYearMonth(y, m);
+  }
+  return null;
+}
+
+function getRowFyExtractor(headers = [], rows = []) {
+  const fyHeaders = (headers || []).filter((h) => {
+    const hl = String(h || '').toLowerCase();
+    return /\b(fy|f\.?y\.?|fin(?:ancial)?\s*y(?:ea)?r)\b/.test(hl) && !/assessment/.test(hl);
+  });
+
+  const dateHeaders = (headers || []).filter((h) => {
+    const hl = String(h || '').toLowerCase();
+    return /\b(date|dt|invoice\s*date|bill\s*date)\b/.test(hl) && !/dob|birth|created|updated|due|valid|expir/.test(hl);
+  });
+
+  const datePrefs = dateHeaders.map((h) => {
+    let dmyHints = 0;
+    let mdyHints = 0;
+    for (const r of rows || []) {
+      const num = String(r?.[h] || '').trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b/);
+      if (num) {
+        if (Number(num[1]) > 12) dmyHints++;
+        if (Number(num[2]) > 12) mdyHints++;
+      }
+    }
+    return { header: h, preferMdy: mdyHints > dmyHints };
+  });
+
+  return (row) => {
+    for (const h of fyHeaders) {
+      const fy = normalizeFinancialYear(row?.[h]);
+      if (fy) return fy;
+    }
+    for (const dp of datePrefs) {
+      const fy = parseDateValueToFy(row?.[dp.header], dp.preferMdy);
+      if (fy) return fy;
+    }
+    return null;
+  };
+}
+
+function detectSheetFinancialYears(headers = [], rows = []) {
+  const fyHeaders = (headers || []).filter((h) => {
+    const hl = String(h || '').toLowerCase();
+    return /\b(fy|f\.?y\.?|fin(?:ancial)?\s*y(?:ea)?r)\b/.test(hl) && !/assessment/.test(hl);
+  });
+
+  const fyCounts = {};
+  for (const h of fyHeaders) {
+    for (const r of rows || []) {
+      const fy = normalizeFinancialYear(r?.[h]);
+      if (fy) fyCounts[fy] = (fyCounts[fy] || 0) + 1;
+    }
+  }
+  const fyEntries = Object.entries(fyCounts).sort((a, b) => b[1] - a[1]);
+  if (fyEntries.length > 0) {
+    return {
+      detectedFys: fyEntries.map(([k]) => k),
+      primaryFy: fyEntries[0][0],
+      source: 'fy_column',
+      counts: fyCounts,
+    };
+  }
+
+  const dateHeaders = (headers || []).filter((h) => {
+    const hl = String(h || '').toLowerCase();
+    return /\b(date|dt|invoice\s*date|bill\s*date)\b/.test(hl) && !/dob|birth|created|updated|due|valid|expir/.test(hl);
+  });
+
+  if (dateHeaders.length > 0) {
+    const dateCounts = {};
+    for (const h of dateHeaders) {
+      let dmyHints = 0;
+      let mdyHints = 0;
+      for (const r of rows || []) {
+        const num = String(r?.[h] || '').trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})\b/);
+        if (num) {
+          if (Number(num[1]) > 12) dmyHints++;
+          if (Number(num[2]) > 12) mdyHints++;
+        }
+      }
+      const preferMdy = mdyHints > dmyHints;
+      for (const r of rows || []) {
+        const fy = parseDateValueToFy(r?.[h], preferMdy);
+        if (fy) dateCounts[fy] = (dateCounts[fy] || 0) + 1;
+      }
+    }
+    const dateEntries = Object.entries(dateCounts).sort((a, b) => b[1] - a[1]);
+    if (dateEntries.length > 0) {
+      return {
+        detectedFys: dateEntries.map(([k]) => k),
+        primaryFy: dateEntries[0][0],
+        source: 'date_column',
+        counts: dateCounts,
+      };
+    }
+  }
+
+  return { detectedFys: [], primaryFy: null, source: null, counts: {} };
+}
+
 /**
  * Parse a file buffer or path into sheets with smart header/column detection.
  * Rejects .pdf and unsupported extensions with clear messages.
@@ -329,6 +511,7 @@ function parseUploadedFile({ fileName, base64Data = null, filePath = null }) {
       const table = extractSheetTable(ws);
       if (table.headers.length === 0 || table.rows.length === 0) continue;
       const autoMapping = autoDetectColumnMapping(table.headers, table.rows);
+      const fyInfo = detectSheetFinancialYears(table.headers, table.rows);
       const id = `${fileName}::${sheetName}`;
       cachedSheetAoa.set(id, { fileName, sheetName, aoa });
       sheets.push({
@@ -341,6 +524,9 @@ function parseUploadedFile({ fileName, base64Data = null, filePath = null }) {
         headers: table.headers,
         samplesByColumn: table.samplesByColumn,
         autoMapping,
+        detectedFys: fyInfo.detectedFys,
+        primaryDetectedFy: fyInfo.primaryFy,
+        fySource: fyInfo.source,
         rows: table.rows,
       });
     }
@@ -361,6 +547,7 @@ function reparseSheetWithHeaderRow(sheetId, headerRowIndex, transactionType = nu
   const ws = xlsx.utils.aoa_to_sheet(cached.aoa);
   const table = extractSheetTable(ws, headerRowIndex);
   const autoMapping = autoDetectColumnMapping(table.headers, table.rows, transactionType);
+  const fyInfo = detectSheetFinancialYears(table.headers, table.rows);
   return {
     id: sheetId,
     fileName: cached.fileName,
@@ -371,6 +558,9 @@ function reparseSheetWithHeaderRow(sheetId, headerRowIndex, transactionType = nu
     headers: table.headers,
     samplesByColumn: table.samplesByColumn,
     autoMapping,
+    detectedFys: fyInfo.detectedFys,
+    primaryDetectedFy: fyInfo.primaryFy,
+    fySource: fyInfo.source,
     rows: table.rows,
   };
 }
@@ -386,6 +576,9 @@ function redetectMappingForSheet(sheetId, transactionType = null, headerRowIndex
 module.exports = {
   STANDARD_FIELDS,
   SUPPORTED_EXTS,
+  normalizeFinancialYear,
+  detectSheetFinancialYears,
+  getRowFyExtractor,
   parseUploadedFile,
   autoDetectColumnMapping,
   reparseSheetWithHeaderRow,

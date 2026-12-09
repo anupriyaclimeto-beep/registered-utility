@@ -1,4 +1,5 @@
 const store = require('./store.cjs');
+const { normalizeFinancialYear, detectSheetFinancialYears, getRowFyExtractor } = require('./excelParser.cjs');
 const {
   evaluateRegistrationsGroup,
   normalizeTransactionType,
@@ -319,6 +320,7 @@ function hasLiveGstData(entry) {
         sourceFile: item.sourceFile,
         sourceSheet: item.sourceSheet,
         transactionType: txType,
+        financialYear: item.financialYear || '',
         occurrences: item.occurrences || 1,
         excelRowNum: item.excelRowNum || null,
         clientPartyName: item.clientPartyName || '–',
@@ -367,6 +369,7 @@ function hasLiveGstData(entry) {
         sourceFile: item.sourceFile,
         sourceSheet: item.sourceSheet,
         transactionType: txType,
+        financialYear: item.financialYear || '',
         occurrences: item.occurrences || 1,
         excelRowNum: item.excelRowNum || null,
         clientPartyName: item.clientPartyName || '–',
@@ -600,6 +603,7 @@ function hasLiveGstData(entry) {
       sourceFile: item.sourceFile,
       sourceSheet: item.sourceSheet,
       transactionType: txType,
+      financialYear: item.financialYear || '',
       occurrences: item.occurrences || 1,
       excelRowNum: item.excelRowNum || null,
       clientPartyName: item.clientPartyName || '–',
@@ -655,13 +659,29 @@ async function runCheckForEntity(
   if (!entity) throw new Error('Client entity not found');
 
   const clientTypes = entity.registrationTypes || [];
+  const fallbackFy = normalizeFinancialYear(financialYear || entity.financialYear) || '2026-27';
+  const detectedRunFyCounts = {};
   for (const sheet of sheets) {
     const txType = normalizeTransactionType(sheet.transactionType);
     const allowedCheck = isTransactionTypeAllowed(clientTypes, txType);
     if (!allowedCheck.allowed) {
-      throw new Error(`${sheet.fileName || 'Uploaded file'} (${sheet.sheetName || txType}): ${allowedCheck.reason}`);
+      const err = new Error(`${sheet.fileName || 'Uploaded file'} (${sheet.sheetName || txType}): ${allowedCheck.reason}`);
+      err.statusCode = 400;
+      throw err;
+    }
+    const sheetHeaders =
+      Array.isArray(sheet.headers) && sheet.headers.length > 0
+        ? sheet.headers
+        : sheet.rows?.[0]
+        ? Object.keys(sheet.rows[0]).filter((k) => k !== '__excelRowNum')
+        : [];
+    const fyInfo = detectSheetFinancialYears(sheetHeaders, sheet.rows || []);
+    for (const [fy, cnt] of Object.entries(fyInfo.counts || {})) {
+      detectedRunFyCounts[fy] = (detectedRunFyCounts[fy] || 0) + cnt;
     }
   }
+  const detectedRunFySorted = Object.entries(detectedRunFyCounts).sort((a, b) => b[1] - a[1]);
+  const effectiveRunFy = detectedRunFySorted[0]?.[0] || fallbackFy;
   const isImporterClient = clientTypes.some(
     (t) => t === 'PIBO – Importer' || t === 'SIMP – Importer of Raw Material'
   );
@@ -684,6 +704,9 @@ async function runCheckForEntity(
         : sheet.rows?.[0]
         ? Object.keys(sheet.rows[0]).filter((k) => k !== '__excelRowNum')
         : [];
+    const sheetFyInfo = detectSheetFinancialYears(sheetHeaders, sheet.rows || []);
+    const sheetPrimaryFy = sheetFyInfo.primaryFy || effectiveRunFy;
+    const extractRowFy = getRowFyExtractor(sheetHeaders, sheet.rows || []);
     const sheetRowLinks = [];
 
     for (const row of sheet.rows || []) {
@@ -733,11 +756,13 @@ async function runCheckForEntity(
         continue;
       }
 
+      const rowFy = extractRowFy(row) || sheetPrimaryFy;
       const item = {
         dedupKey,
         sourceFile: sheet.fileName,
         sourceSheet: sheet.sheetName,
         transactionType: txType,
+        financialYear: rowFy,
         excelRowNum: row.__excelRowNum || null,
         occurrences: 1,
         clientPartyName: partyName,
@@ -830,7 +855,7 @@ async function runCheckForEntity(
     internalRefNo: entity.internalRefNo,
     entityName: entity.name,
     clientTypes: entity.registrationTypes,
-    financialYear: financialYear || entity.financialYear,
+    financialYear: effectiveRunFy,
     createdAt: now,
     createdBy: userName || cfg.currentUser?.name || 'Ops User',
     rawRowsTotal: combinedRawRowsTotal,
@@ -937,6 +962,7 @@ async function recheckRunRows(runId, { userId = 'local-default', userName = 'Ops
     sourceFile: r.sourceFile,
     sourceSheet: r.sourceSheet,
     transactionType: r.transactionType,
+    financialYear: r.financialYear || '',
     excelRowNum: r.excelRowNum,
     occurrences: r.occurrences || 1,
     clientPartyName: r.clientPartyName === '–' ? '' : r.clientPartyName,

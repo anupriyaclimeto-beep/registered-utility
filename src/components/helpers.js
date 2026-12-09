@@ -35,6 +35,7 @@ export function getResultBadgeClass(result) {
     case 'Review Required':
     case 'PAN Review Required':
     case 'To Be Confirmed':
+    case 'Insufficient Data':
       return 'bg-amber-100 text-amber-800 border-amber-200';
     case 'Not Registered':
     case 'GST Not Available':

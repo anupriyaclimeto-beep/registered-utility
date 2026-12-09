@@ -133,8 +133,14 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
           ? `${g.rawSheet} (${g.txType})`
           : g.rawSheet
         : g.txType || `Sheet ${idx + 1}`;
+      const rawLow = g.rawSheet ? g.rawSheet.toLowerCase() : '';
+      const txLow = g.txType ? g.txType.toLowerCase() : '';
+      const isSameMeaning =
+        rawLow === txLow ||
+        ((rawLow === 'sale' || rawLow === 'sales') && txLow === 'sales') ||
+        ((rawLow === 'purchase' || rawLow === 'purchases') && txLow === 'purchase');
       const summaryLabel =
-        g.rawSheet && g.txType && g.rawSheet.toLowerCase() !== g.txType.toLowerCase()
+        g.rawSheet && g.txType && !isSameMeaning
           ? `${g.rawSheet} (${g.txType})`
           : g.rawSheet || g.txType || 'Status Summary';
       return {
@@ -168,6 +174,7 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
   const unregFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
   const greenFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
   const roseFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE4E6' } };
+  const amberFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
   const headerGrayFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
   const allRegs = run.registrationDetails || [];
 
@@ -249,7 +256,10 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       const entityDisplay = r.clientPartyName || r.gstLegalName || '–';
       const locationDisplay =
         r.gstState && r.gstState !== '–' ? r.gstState : r.clientState || '–';
-      const gstDisplay = r.clientGstin || '–';
+      const rawGstTrim = String(r.clientGstin || '').trim();
+      const isGstMissing = !rawGstTrim || rawGstTrim === '–' || /^n\/?a$/i.test(rawGstTrim);
+      const gstDisplay = isGstMissing ? 'GST N/A' : rawGstTrim;
+      const isNoValidGstRow = isGstMissing || r.gstOverallResult === 'Insufficient Data';
       const targetKey = r.validGstin || r.validPan || r.clientGstin;
 
       const matchedRegs = allRegs.filter((reg) => {
@@ -314,6 +324,7 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
         txType: grp.summaryLabel,
         companyName: entityDisplay,
         gstin: gstDisplay,
+        gstMissing: isNoValidGstRow,
         typeCounts,
         totalRegistrations: regRowMap.size,
         gstRegistered: hasAnyGstReg || isRegisteredStatus(r.gstOverallResult),
@@ -327,7 +338,7 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       if (subRows.length === 0) {
         let fallbackStatus = 'Unregistered';
         if (r.gstOverallResult === 'Not Applicable – Foreign Party') fallbackStatus = 'Foreign Party';
-        else if (r.gstOverallResult === 'Insufficient Data') fallbackStatus = 'Insufficient Data';
+        else if (r.gstOverallResult === 'Insufficient Data' || isGstMissing) fallbackStatus = 'GST N/A';
 
         subRows = [
           {
@@ -344,6 +355,7 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
 
       const startRowNum = ws.rowCount + 1;
 
+      const rowFyLabel = r.financialYear || fyLabel;
       subRows.forEach((sub, idx) => {
         const gstAppText = sub.isUnregistered ? sub.appVal : sub.hasGst ? sub.appVal : 'Unregistered';
         const gstGstinList = Array.from(sub.gstRegGstins || []);
@@ -362,7 +374,7 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
           : 'Unregistered';
 
         const row = ws.addRow({
-          fy: idx === 0 ? fyLabel : null,
+          fy: idx === 0 ? rowFyLabel : null,
           entityName: idx === 0 ? entityDisplay : null,
           gst: idx === 0 ? gstDisplay : null,
           location: idx === 0 ? locationDisplay : null,
@@ -386,9 +398,17 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
             wrapText: true,
           };
           if (c <= 4) {
-            cell.fill = creamFill;
+            if (c === 3 && isNoValidGstRow) {
+              cell.fill = amberFill;
+              cell.font = { bold: true, color: { argb: 'FF92400E' }, size: 10 };
+            } else {
+              cell.fill = creamFill;
+            }
           } else if (c === 5) {
-            if (sub.isUnregistered) {
+            if (sub.shortType === 'GST N/A') {
+              cell.fill = amberFill;
+              cell.font = { bold: true, color: { argb: 'FF92400E' }, size: 10 };
+            } else if (sub.isUnregistered) {
               cell.fill = unregFill;
               cell.font = { color: { argb: 'FF64748B' }, size: 10 };
             } else {
@@ -397,7 +417,10 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
             }
           } else {
             const valStr = String(cell.value || '');
-            if (valStr === 'Unregistered' || valStr === 'Foreign Party' || valStr === 'Insufficient Data' || valStr === '–') {
+            if (valStr === 'GST N/A') {
+              cell.fill = amberFill;
+              cell.font = { bold: true, color: { argb: 'FF92400E' }, size: 10 };
+            } else if (valStr === 'Unregistered' || valStr === 'Foreign Party' || valStr === 'Insufficient Data' || valStr === '–') {
               cell.fill = unregFill;
               cell.font = { color: { argb: 'FF64748B' }, size: 10 };
             } else {
@@ -465,7 +488,12 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       cell.border = thinBorder;
       cell.font = { color: { argb: 'FF0F172A' }, size: 10, bold: c === countColumns.length };
       cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
-      cell.fill = c <= 4 ? creamFill : whiteFill;
+      if (c === 4 && cs.gstMissing) {
+        cell.fill = amberFill;
+        cell.font = { bold: true, color: { argb: 'FF92400E' }, size: 10 };
+      } else {
+        cell.fill = c <= 4 ? creamFill : whiteFill;
+      }
       if (c > 4 && Number(cell.value) > 0) {
         cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
       }
@@ -510,26 +538,49 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
   // Extra Sheet 2: Reg & Unreg Summary (As per GST / As per PAN)
   // ==================================
   const wsRegUnreg = workbook.addWorksheet('Reg & Unreg Summary');
-  wsRegUnreg.views = [{ state: 'frozen', ySplit: 1 }];
+  wsRegUnreg.views = [{ state: 'frozen', ySplit: 2 }];
   wsRegUnreg.columns = [
-    { header: 'Sr. No.', key: 'srNo', width: 9 },
-    { header: 'Sheet / Transaction', key: 'txType', width: 22 },
-    { header: 'Company Name', key: 'companyName', width: 32 },
-    { header: 'GSTIN', key: 'gstin', width: 20 },
-    { header: 'As per GST', key: 'gstStatus', width: 18 },
-    { header: 'As per PAN', key: 'panStatus', width: 18 },
+    { key: 'srNo', width: 9 },
+    { key: 'txType', width: 22 },
+    { key: 'companyName', width: 32 },
+    { key: 'gstin', width: 20 },
+    { key: 'gstStatus', width: 18 },
+    { key: 'panStatus', width: 18 },
   ];
-  wsRegUnreg.autoFilter = { from: 'A1', to: 'F1' };
 
-  const regHdr = wsRegUnreg.getRow(1);
-  regHdr.height = 24;
-  for (let c = 1; c <= 6; c++) {
-    const cell = regHdr.getCell(c);
-    cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
-    cell.fill = headerGrayFill;
-    cell.border = thinBorder;
-    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-  }
+  wsRegUnreg.getRow(1).values = [
+    'Sr. No.',
+    'Sheet / Transaction',
+    'Company Name',
+    'GSTIN',
+    'As per GST',
+    'As per PAN',
+  ];
+  wsRegUnreg.getRow(2).values = [
+    null,
+    null,
+    null,
+    null,
+    'Unregistered',
+    'Unregistered',
+  ];
+
+  wsRegUnreg.mergeCells('A1:A2');
+  wsRegUnreg.mergeCells('B1:B2');
+  wsRegUnreg.mergeCells('C1:C2');
+  wsRegUnreg.mergeCells('D1:D2');
+
+  [1, 2].forEach((rowIdx) => {
+    const hdr = wsRegUnreg.getRow(rowIdx);
+    hdr.height = 22;
+    for (let c = 1; c <= 6; c++) {
+      const cell = hdr.getCell(c);
+      cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+      cell.fill = headerGrayFill;
+      cell.border = thinBorder;
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    }
+  });
 
   companySummaries.forEach((cs, idx) => {
     const row = wsRegUnreg.addRow({
@@ -537,8 +588,8 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       txType: cs.txType,
       companyName: cs.companyName,
       gstin: cs.gstin,
-      gstStatus: cs.gstRegistered ? 'Registered' : 'Unregistered',
-      panStatus: cs.panRegistered ? 'Registered' : 'Unregistered',
+      gstStatus: !cs.gstRegistered ? 'Yes' : 'No',
+      panStatus: !cs.panRegistered ? 'Yes' : 'No',
     });
     row.height = 21;
     for (let c = 1; c <= 6; c++) {
@@ -547,53 +598,23 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       cell.font = { color: { argb: 'FF0F172A' }, size: 10 };
       cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
       if (c <= 4) {
-        cell.fill = creamFill;
-      } else if (cell.value === 'Registered') {
-        cell.fill = greenFill;
-        cell.font = { bold: true, color: { argb: 'FF15803D' }, size: 10 };
-      } else {
+        if (c === 4 && cs.gstMissing) {
+          cell.fill = amberFill;
+          cell.font = { bold: true, color: { argb: 'FF92400E' }, size: 10 };
+        } else {
+          cell.fill = creamFill;
+        }
+      } else if (cell.value === 'Yes') {
+        // Yes = Unregistered
         cell.fill = roseFill;
         cell.font = { bold: true, color: { argb: 'FF9F1239' }, size: 10 };
+      } else {
+        // No = Registered
+        cell.fill = greenFill;
+        cell.font = { bold: true, color: { argb: 'FF15803D' }, size: 10 };
       }
     }
   });
-
-  if (companySummaries.length > 0) {
-    const lastRow = 1 + companySummaries.length;
-    const regTotRow = wsRegUnreg.addRow({
-      srNo: '',
-      txType: '',
-      companyName: `TOTAL REGISTERED (${companySummaries.length} Companies)`,
-      gstin: '',
-      gstStatus: { formula: `COUNTIF(E2:E${lastRow},"Registered")` },
-      panStatus: { formula: `COUNTIF(F2:F${lastRow},"Registered")` },
-    });
-    regTotRow.height = 22;
-    for (let c = 1; c <= 6; c++) {
-      const cell = regTotRow.getCell(c);
-      cell.border = thinBorder;
-      cell.font = { bold: true, color: { argb: 'FF15803D' }, size: 10 };
-      cell.fill = greenFill;
-      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
-    }
-
-    const unregTotRow = wsRegUnreg.addRow({
-      srNo: '',
-      txType: '',
-      companyName: `TOTAL UNREGISTERED (${companySummaries.length} Companies)`,
-      gstin: '',
-      gstStatus: { formula: `COUNTIF(E2:E${lastRow},"Unregistered")` },
-      panStatus: { formula: `COUNTIF(F2:F${lastRow},"Unregistered")` },
-    });
-    unregTotRow.height = 22;
-    for (let c = 1; c <= 6; c++) {
-      const cell = unregTotRow.getCell(c);
-      cell.border = thinBorder;
-      cell.font = { bold: true, color: { argb: 'FF9F1239' }, size: 10 };
-      cell.fill = roseFill;
-      cell.alignment = { vertical: 'middle', horizontal: c === 3 ? 'left' : 'center' };
-    }
-  }
 
   await workbook.xlsx.writeFile(targetFilePath);
   return targetFilePath;
@@ -752,6 +773,7 @@ async function writeClientConfirmationExcel({ run, rows = null, targetFilePath }
     if (res === 'EPR Eligible') return cleanTypes ? `Eligible (${cleanTypes})` : 'Eligible';
     if (res === 'EPR Not Eligible') return cleanTypes ? `Non-Eligible (${cleanTypes})` : 'Non-Eligible';
     if (res === 'Not Registered' || res === 'Not Registered – Expected Source') return 'Unregistered';
+    if (res === 'Insufficient Data') return 'GST N/A';
     if (res === 'Review Required' || res === 'To Be Confirmed') {
       return cleanTypes ? `Review Required (${cleanTypes})` : 'Review Required';
     }

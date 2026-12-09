@@ -650,7 +650,8 @@ if (fs.existsSync(distDir)) {
 // Global JSON Error Handler
 app.use((err, req, res, _next) => {
   console.error('[API Error]', req.method, req.path, err);
-  res.status(500).json({ success: false, error: err.message || 'Internal server error' });
+  const status = Number(err.statusCode) || 500;
+  res.status(status).json({ success: false, error: err.message || 'Internal server error' });
 });
 
 // Startup
