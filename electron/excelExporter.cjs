@@ -538,49 +538,26 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
   // Extra Sheet 2: Reg & Unreg Summary (As per GST / As per PAN)
   // ==================================
   const wsRegUnreg = workbook.addWorksheet('Reg & Unreg Summary');
-  wsRegUnreg.views = [{ state: 'frozen', ySplit: 2 }];
+  wsRegUnreg.views = [{ state: 'frozen', ySplit: 1 }];
   wsRegUnreg.columns = [
-    { key: 'srNo', width: 9 },
-    { key: 'txType', width: 22 },
-    { key: 'companyName', width: 32 },
-    { key: 'gstin', width: 20 },
-    { key: 'gstStatus', width: 18 },
-    { key: 'panStatus', width: 18 },
+    { header: 'Sr. No.', key: 'srNo', width: 9 },
+    { header: 'Sheet / Transaction', key: 'txType', width: 22 },
+    { header: 'Company Name', key: 'companyName', width: 32 },
+    { header: 'GSTIN', key: 'gstin', width: 20 },
+    { header: 'As per GST', key: 'gstStatus', width: 18 },
+    { header: 'As per PAN', key: 'panStatus', width: 18 },
   ];
+  wsRegUnreg.autoFilter = { from: 'A1', to: 'F1' };
 
-  wsRegUnreg.getRow(1).values = [
-    'Sr. No.',
-    'Sheet / Transaction',
-    'Company Name',
-    'GSTIN',
-    'As per GST',
-    'As per PAN',
-  ];
-  wsRegUnreg.getRow(2).values = [
-    null,
-    null,
-    null,
-    null,
-    'Unregistered',
-    'Unregistered',
-  ];
-
-  wsRegUnreg.mergeCells('A1:A2');
-  wsRegUnreg.mergeCells('B1:B2');
-  wsRegUnreg.mergeCells('C1:C2');
-  wsRegUnreg.mergeCells('D1:D2');
-
-  [1, 2].forEach((rowIdx) => {
-    const hdr = wsRegUnreg.getRow(rowIdx);
-    hdr.height = 22;
-    for (let c = 1; c <= 6; c++) {
-      const cell = hdr.getCell(c);
-      cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
-      cell.fill = headerGrayFill;
-      cell.border = thinBorder;
-      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    }
-  });
+  const regHdr = wsRegUnreg.getRow(1);
+  regHdr.height = 24;
+  for (let c = 1; c <= 6; c++) {
+    const cell = regHdr.getCell(c);
+    cell.font = { bold: true, color: { argb: 'FF0F172A' }, size: 10 };
+    cell.fill = headerGrayFill;
+    cell.border = thinBorder;
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  }
 
   companySummaries.forEach((cs, idx) => {
     const row = wsRegUnreg.addRow({
@@ -588,8 +565,8 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
       txType: cs.txType,
       companyName: cs.companyName,
       gstin: cs.gstin,
-      gstStatus: !cs.gstRegistered ? 'Yes' : 'No',
-      panStatus: !cs.panRegistered ? 'Yes' : 'No',
+      gstStatus: cs.gstRegistered ? 'Registered' : 'Unregistered',
+      panStatus: cs.panRegistered ? 'Registered' : 'Unregistered',
     });
     row.height = 21;
     for (let c = 1; c <= 6; c++) {
@@ -604,12 +581,10 @@ async function writeClientReportExcel(run, targetFilePath, { transactionType = n
         } else {
           cell.fill = creamFill;
         }
-      } else if (cell.value === 'Yes') {
-        // Yes = Unregistered
+      } else if (cell.value === 'Unregistered') {
         cell.fill = roseFill;
         cell.font = { bold: true, color: { argb: 'FF9F1239' }, size: 10 };
       } else {
-        // No = Registered
         cell.fill = greenFill;
         cell.font = { bold: true, color: { argb: 'FF15803D' }, size: 10 };
       }
